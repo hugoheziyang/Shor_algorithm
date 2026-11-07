@@ -22,7 +22,10 @@ from graphs.measurement_error.plot_order_recovery_success_vs_order import (
     STANDARD_ALGORITHM,
     OrderRecoveryInstance,
 )
-from shor_standard.backends import ANALYTIC_STANDARD_BACKEND
+from shor_standard.backends import (
+    ANALYTIC_STANDARD_BACKEND,
+    EIGENPHASE_STANDARD_BACKEND,
+)
 
 
 def test_validate_measurement_error_probability_accepts_unit_interval():
@@ -146,6 +149,28 @@ def test_standard_analytic_single_measurement_bitflip_flips_one_final_bit():
         rng=np.random.default_rng(123),
         standard_backend=ANALYTIC_STANDARD_BACKEND,
         analytic_window=20,
+        single_measurement_bitflip=True,
+    )
+
+    assert sum(trial.measurement_bitflip_mask) == 1
+    assert trial.hamming_distance == 1
+
+
+def test_standard_eigenphase_single_flip_changes_only_one_final_bit():
+    instance = OrderRecoveryInstance(
+        N=15,
+        a=2,
+        true_order=4,
+        num_work_qubits=4,
+        default_phase_bits=9,
+    )
+
+    trial = run_standard_phase_distance_trial(
+        instance=instance,
+        num_phase_bits=8,
+        measurement_error_probability=0.0,
+        rng=np.random.default_rng(123),
+        standard_backend=EIGENPHASE_STANDARD_BACKEND,
         single_measurement_bitflip=True,
     )
 

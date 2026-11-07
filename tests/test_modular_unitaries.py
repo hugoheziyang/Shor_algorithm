@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from shor_common.modular_unitaries import (
+    MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
     register_size,
     validate_work_register_size,
     work_dim,
@@ -10,6 +11,8 @@ from shor_common.modular_unitaries import (
     modmul_power_label,
     apply_modmul_state,
     apply_modmul_power_state,
+    modular_block_layout,
+    modmul_permutation,
 )
 
 
@@ -171,3 +174,108 @@ def test_phased_padding_power_matches_repeated_base_unitary():
     )
 
     np.testing.assert_allclose(powered, repeated)
+
+
+def test_modular_block_layout_reports_complete_blocks_and_tail():
+    assert modular_block_layout(21, num_work_qubits=6) == (3, 1)
+
+
+def test_modular_block_extension_preserves_block_and_multiplies_residue():
+    extension = MODULAR_BLOCKS_WORK_UNITARY_EXTENSION
+
+    assert modmul_label(
+        48,
+        11,
+        21,
+        num_work_qubits=6,
+        work_unitary_extension=extension,
+    ) == 45
+    assert modmul_label(
+        27,
+        11,
+        21,
+        num_work_qubits=6,
+        work_unitary_extension=extension,
+    ) == 24
+    assert modmul_label(
+        63,
+        11,
+        21,
+        num_work_qubits=6,
+        work_unitary_extension=extension,
+    ) == 63
+
+
+def test_modular_block_extension_is_a_permutation():
+    permutation = modmul_permutation(
+        11,
+        21,
+        num_work_qubits=6,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+    )
+
+    np.testing.assert_array_equal(np.sort(permutation), np.arange(64))
+
+
+def test_modular_block_extension_phases_only_residual_tail():
+    M = work_dim(21, num_work_qubits=6)
+    psi = (
+        basis_state(48, M) + basis_state(63, M)
+    ) / np.sqrt(2.0)
+
+    out = apply_modmul_state(
+        psi,
+        a=11,
+        N=21,
+        num_work_qubits=6,
+        padding_phase_radians=np.pi / 2.0,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+    )
+
+    expected = (
+        basis_state(45, M) + 1j * basis_state(63, M)
+    ) / np.sqrt(2.0)
+    np.testing.assert_allclose(out, expected)
+
+
+def test_modular_block_power_matches_repeated_base_unitary():
+    M = work_dim(21, num_work_qubits=6)
+    psi = (
+        basis_state(27, M) + basis_state(48, M) + basis_state(63, M)
+    ) / np.sqrt(3.0)
+    theta = 0.37
+    kwargs = dict(
+        a=11,
+        N=21,
+        num_work_qubits=6,
+        padding_phase_radians=theta,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+    )
+
+    repeated = apply_modmul_state(apply_modmul_state(psi, **kwargs), **kwargs)
+    powered = apply_modmul_power_state(psi, power=2, **kwargs)
+
+    np.testing.assert_allclose(powered, repeated)
+
+
+def test_modular_block_extension_matches_identity_extension_when_D_is_zero():
+    M = work_dim(21)
+    rng = np.random.default_rng(123)
+    psi = rng.normal(size=M) + 1j * rng.normal(size=M)
+    psi /= np.linalg.norm(psi)
+
+    identity_out = apply_modmul_state(
+        psi,
+        a=11,
+        N=21,
+        padding_phase_radians=0.41,
+    )
+    modular_blocks_out = apply_modmul_state(
+        psi,
+        a=11,
+        N=21,
+        padding_phase_radians=0.41,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+    )
+
+    np.testing.assert_allclose(modular_blocks_out, identity_out)

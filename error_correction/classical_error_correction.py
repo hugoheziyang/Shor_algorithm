@@ -17,13 +17,19 @@ from shor_common.shor_utils import (
     make_basis_state,
     make_controlled_power_factory,
 )
-from shor_one_qubit.kitaev_pe import feedback_angle, one_iterative_pe_step
+from shor_one_qubit.kitaev_pe import (
+    apply_inverse_qft_feedback_angle_error,
+    feedback_angle,
+    one_iterative_pe_step,
+)
 from shor_standard.analytic_sampling import (
     multiplicative_order,
     sample_standard_phase_bits_from_order,
+    sample_standard_phase_bits_from_order_eigenphase,
 )
 from shor_standard.backends import (
     ANALYTIC_STANDARD_BACKEND,
+    EIGENPHASE_STANDARD_BACKEND,
     STATEVECTOR_STANDARD_BACKEND,
     validate_standard_backend,
 )
@@ -117,9 +123,7 @@ def naive_single_bit_recovery_baseline(
         raise ValueError("error_probability must satisfy 0 <= p <= 1")
 
     p = float(error_probability)
-    return ((1.0 - p) ** num_bits) + (
-        num_bits * p * ((1.0 - p) ** (num_bits - 1))
-    )
+    return ((1.0 - p) ** num_bits) + (num_bits * p * ((1.0 - p) ** (num_bits - 1)))
 
 
 def classical_recovery_lower_bound(
@@ -196,9 +200,7 @@ def kitaev_first_order_recovery_estimate(
 
     p = float(error_probability)
     coefficient = kitaev_single_error_recoverability_coefficient(num_bits)
-    return ((1.0 - p) ** num_bits) + (
-        coefficient * p * ((1.0 - p) ** (num_bits - 1))
-    )
+    return ((1.0 - p) ** num_bits) + (coefficient * p * ((1.0 - p) ** (num_bits - 1)))
 
 
 def iterative_phase_estimation_with_bitflip_mask(
@@ -207,6 +209,8 @@ def iterative_phase_estimation_with_bitflip_mask(
     num_bits: int,
     measurement_bitflip_mask: list[bool] | None = None,
     measurement_rng=None,
+    error_rng=None,
+    error_config: ErrorConfig | None = None,
 ) -> tuple[list[int], float, np.ndarray]:
     """
     Run iterative Kitaev phase estimation with an explicitly supplied bit-flip mask.
@@ -218,8 +222,15 @@ def iterative_phase_estimation_with_bitflip_mask(
     if num_bits < 1:
         raise ValueError("num_bits must be >= 1")
 
+    error_config = validate_error_config(error_config)
+    if error_config.inverse_qft_two_qubit_angle_error_stddev not in (None, 0.0):
+        raise ValueError(
+            "Kitaev QPE does not support inverse-QFT two-qubit angle noise"
+        )
     if measurement_rng is None:
         measurement_rng = np.random.default_rng()
+    if error_rng is None:
+        error_rng = measurement_rng
 
     if measurement_bitflip_mask is None:
         measurement_bitflip_mask = [False] * num_bits
@@ -236,13 +247,26 @@ def iterative_phase_estimation_with_bitflip_mask(
         if j == num_bits:
             angle = 0.0
         else:
-            angle = feedback_angle(bits, j)
+            angle = feedback_angle(
+                bits,
+                j,
+                coherent_overrotation=(
+                    error_config.inverse_qft_coherent_overrotation or 0.0
+                ),
+            )
+            angle = apply_inverse_qft_feedback_angle_error(
+                angle,
+                error_config=error_config,
+                rng=error_rng,
+            )
 
         measured_bit, work_state = one_iterative_pe_step(
             work_state=work_state,
             controlled_power_op=work_op,
             feedback=angle,
             rng=measurement_rng,
+            error_config=error_config,
+            phase_bit_number=j,
         )
 
         bits[j - 1] = apply_measurement_bitflip(
@@ -250,7 +274,7 @@ def iterative_phase_estimation_with_bitflip_mask(
             should_flip=bool(measurement_bitflip_mask[j - 1]),
         )
 
-    phase_estimate = sum(bits[j - 1] / (2 ** j) for j in range(1, num_bits + 1))
+    phase_estimate = sum(bits[j - 1] / (2**j) for j in range(1, num_bits + 1))
 
     return bits, phase_estimate, work_state
 
@@ -282,8 +306,8 @@ def run_paired_phase_estimation_trial(
         )
     )
 
-    measurement_seed = int(rng.integers(0, 2 ** 63 - 1))
-    error_seed = int(rng.integers(0, 2 ** 63 - 1))
+    measurement_seed = int(rng.integers(0, 2**63 - 1))
+    error_seed = int(rng.integers(0, 2**63 - 1))
 
     measurement_rng_clean = np.random.default_rng(measurement_seed)
     measurement_rng_noisy = np.random.default_rng(measurement_seed)
@@ -355,8 +379,8 @@ def run_paired_standard_phase_estimation_trial(
         )
     )
 
-    measurement_seed = int(rng.integers(0, 2 ** 63 - 1))
-    error_seed = int(rng.integers(0, 2 ** 63 - 1))
+    measurement_seed = int(rng.integers(0, 2**63 - 1))
+    error_seed = int(rng.integers(0, 2**63 - 1))
 
     measurement_rng_clean = np.random.default_rng(measurement_seed)
     measurement_rng_noisy = np.random.default_rng(measurement_seed)
@@ -372,39 +396,53 @@ def run_paired_standard_phase_estimation_trial(
         initial_work_state = make_basis_state(1, work_dim(N))
         controlled_power_factory = make_controlled_power_factory(a, N)
 
-        clean_bits, clean_phase_estimate, _ = standard_phase_estimation_with_bitflip_mask(
-            initial_work_state=initial_work_state,
-            controlled_power_factory=controlled_power_factory,
-            num_control_qubits=num_control_qubits,
-            measurement_bitflip_mask=[False] * num_control_qubits,
-            measurement_rng=measurement_rng_clean,
+        clean_bits, clean_phase_estimate, _ = (
+            standard_phase_estimation_with_bitflip_mask(
+                initial_work_state=initial_work_state,
+                controlled_power_factory=controlled_power_factory,
+                num_control_qubits=num_control_qubits,
+                measurement_bitflip_mask=[False] * num_control_qubits,
+                measurement_rng=measurement_rng_clean,
+            )
         )
 
-        noisy_bits, noisy_phase_estimate, _ = standard_phase_estimation_with_bitflip_mask(
-            initial_work_state=initial_work_state,
-            controlled_power_factory=controlled_power_factory,
-            num_control_qubits=num_control_qubits,
-            measurement_bitflip_mask=measurement_bitflip_mask,
-            measurement_rng=measurement_rng_noisy,
+        noisy_bits, noisy_phase_estimate, _ = (
+            standard_phase_estimation_with_bitflip_mask(
+                initial_work_state=initial_work_state,
+                controlled_power_factory=controlled_power_factory,
+                num_control_qubits=num_control_qubits,
+                measurement_bitflip_mask=measurement_bitflip_mask,
+                measurement_rng=measurement_rng_noisy,
+            )
         )
     else:
         if order is None:
             order = multiplicative_order(a, N)
 
-        clean_bits, clean_phase_estimate, _, _ = sample_standard_phase_bits_from_order(
+        sample_phase_bits = (
+            sample_standard_phase_bits_from_order
+            if standard_backend == ANALYTIC_STANDARD_BACKEND
+            else sample_standard_phase_bits_from_order_eigenphase
+        )
+        sampling_kwargs = (
+            {"window": analytic_window}
+            if standard_backend == ANALYTIC_STANDARD_BACKEND
+            else {}
+        )
+        clean_bits, clean_phase_estimate, _, _ = sample_phase_bits(
             order=order,
             num_control_qubits=num_control_qubits,
             rng=measurement_rng_clean,
-            window=analytic_window,
             measurement_bitflip_mask=[False] * num_control_qubits,
+            **sampling_kwargs,
         )
 
-        noisy_bits, noisy_phase_estimate, _, _ = sample_standard_phase_bits_from_order(
+        noisy_bits, noisy_phase_estimate, _, _ = sample_phase_bits(
             order=order,
             num_control_qubits=num_control_qubits,
             rng=measurement_rng_noisy,
-            window=analytic_window,
             measurement_bitflip_mask=measurement_bitflip_mask,
+            **sampling_kwargs,
         )
 
     return PairedPhaseEstimationTrial(
@@ -491,7 +529,10 @@ def estimate_standard_classical_recovery_probability(
     successful_trials = 0
     order = (
         multiplicative_order(a, N)
-        if standard_backend == ANALYTIC_STANDARD_BACKEND
+        if standard_backend in (
+            ANALYTIC_STANDARD_BACKEND,
+            EIGENPHASE_STANDARD_BACKEND,
+        )
         else None
     )
 

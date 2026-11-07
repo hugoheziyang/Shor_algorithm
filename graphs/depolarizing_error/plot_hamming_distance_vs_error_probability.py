@@ -175,6 +175,7 @@ def error_config_for_model(
     error_probability: float,
     allowed_phase_bits: tuple[int, ...] | None = None,
     depolarizing_paulis: ControlledUnitaryDepolarizingPauliSpec = None,
+    num_noisy_work_qubits: int | None = None,
 ) -> ErrorConfig:
     """
     Build the simulator error configuration for one error model and p value.
@@ -189,12 +190,14 @@ def error_config_for_model(
             controlled_unitary_depolarizing_probability=p,
             controlled_unitary_depolarizing_allowed_phase_bits=allowed_phase_bits,
             controlled_unitary_depolarizing_paulis=depolarizing_paulis,
+            controlled_unitary_depolarizing_num_work_qubits=num_noisy_work_qubits,
         )
 
     return ErrorConfig(
         controlled_unitary_per_qubit_depolarizing_probability=p,
         controlled_unitary_depolarizing_allowed_phase_bits=allowed_phase_bits,
         controlled_unitary_depolarizing_paulis=depolarizing_paulis,
+        controlled_unitary_depolarizing_num_work_qubits=num_noisy_work_qubits,
     )
 
 

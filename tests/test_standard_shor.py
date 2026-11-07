@@ -2,7 +2,18 @@ import numpy as np
 import pytest
 
 from shor_common.errors import ErrorConfig
-from shor_standard.backends import ANALYTIC_STANDARD_BACKEND
+from shor_common.modular_unitaries import (
+    IDENTITY_WORK_UNITARY_EXTENSION,
+    MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+)
+from shor_common.work_register_frames import (
+    HADAMARD_WORK_REGISTER_FRAME,
+    apply_work_register_hadamards,
+)
+from shor_standard.backends import (
+    ANALYTIC_STANDARD_BACKEND,
+    EIGENPHASE_STANDARD_BACKEND,
+)
 import shor_standard.shor as standard_shor_module
 from shor_standard.shor import (
     default_num_control_qubits,
@@ -50,6 +61,110 @@ def test_standard_order_finding_attempt_accepts_fixed_work_register_size():
     assert result["final_work_state"].shape == (32,)
 
 
+def test_standard_order_finding_attempt_accepts_modular_block_extension():
+    result = shor_order_finding_attempt(
+        N=15,
+        a=2,
+        num_control_qubits=4,
+        num_work_qubits=5,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+        rng=np.random.default_rng(1234),
+    )
+
+    assert result["num_work_qubits"] == 5
+    assert result["final_work_state"].shape == (32,)
+    assert result["work_unitary_extension"] == MODULAR_BLOCKS_WORK_UNITARY_EXTENSION
+
+
+def test_standard_hadamard_frame_clean_distribution_matches_computational_frame():
+    for seed in range(6):
+        computational = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=5,
+            rng=np.random.default_rng(seed),
+        )
+        hadamard = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=5,
+            work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert hadamard["bits"] == computational["bits"]
+        np.testing.assert_allclose(
+            hadamard["final_work_state"],
+            apply_work_register_hadamards(computational["final_work_state"]),
+            atol=2e-12,
+        )
+
+
+def test_standard_hadamard_z_trajectory_matches_computational_x_trajectory():
+    computational_error = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.3,
+        controlled_unitary_depolarizing_paulis=("X",),
+    )
+    hadamard_error = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.3,
+        controlled_unitary_depolarizing_paulis=("Z",),
+    )
+
+    for seed in range(6):
+        computational = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=5,
+            error_config=computational_error,
+            rng=np.random.default_rng(seed),
+        )
+        hadamard = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=5,
+            error_config=hadamard_error,
+            work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert hadamard["bits"] == computational["bits"]
+        np.testing.assert_allclose(
+            hadamard["final_work_state"],
+            apply_work_register_hadamards(computational["final_work_state"]),
+            atol=3e-12,
+        )
+
+
+def test_standard_added_idle_qubit_is_neutral_with_original_qubit_noise():
+    error_config = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.2,
+        controlled_unitary_depolarizing_paulis=("X",),
+        controlled_unitary_depolarizing_num_work_qubits=5,
+    )
+
+    for seed in range(10):
+        baseline = shor_order_finding_attempt(
+            N=21,
+            a=11,
+            num_control_qubits=7,
+            num_work_qubits=5,
+            work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+            error_config=error_config,
+            rng=np.random.default_rng(seed),
+        )
+        extended_identity = shor_order_finding_attempt(
+            N=21,
+            a=11,
+            num_control_qubits=7,
+            num_work_qubits=6,
+            work_unitary_extension=IDENTITY_WORK_UNITARY_EXTENSION,
+            error_config=error_config,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert baseline["bits"] == extended_identity["bits"]
+
+
 def test_standard_analytic_backend_rejects_fixed_work_register_size():
     with pytest.raises(ValueError, match="statevector"):
         shor_order_finding_attempt(
@@ -69,6 +184,30 @@ def test_standard_analytic_backend_rejects_padded_state_phase():
             a=2,
             num_control_qubits=8,
             padding_phase_radians=np.pi / 2.0,
+            standard_backend=ANALYTIC_STANDARD_BACKEND,
+            rng=np.random.default_rng(1234),
+        )
+
+
+def test_standard_analytic_backend_rejects_modular_block_extension():
+    with pytest.raises(ValueError, match="statevector"):
+        shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=8,
+            work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+            standard_backend=ANALYTIC_STANDARD_BACKEND,
+            rng=np.random.default_rng(1234),
+        )
+
+
+def test_standard_analytic_backend_rejects_hadamard_work_frame():
+    with pytest.raises(ValueError, match="statevector"):
+        shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_control_qubits=8,
+            work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
             standard_backend=ANALYTIC_STANDARD_BACKEND,
             rng=np.random.default_rng(1234),
         )
@@ -146,6 +285,41 @@ def test_standard_shor_attempt_supports_analytic_backend():
     assert result["analytic_window"] == 20
     assert result["sampling_order"] == 4
     assert len(result["bits"]) == 8
+
+
+def test_standard_shor_attempt_supports_eigenphase_backend():
+    result = shor_attempt(
+        N=15,
+        a=2,
+        num_control_qubits=8,
+        rng=np.random.default_rng(2),
+        postprocess_mode="rescue",
+        standard_backend=EIGENPHASE_STANDARD_BACKEND,
+    )
+
+    assert result["standard_backend"] == EIGENPHASE_STANDARD_BACKEND
+    assert result["sampling_order"] == 4
+    assert "analytic_window" not in result
+    assert len(result["bits"]) == 8
+
+
+def test_standard_analytic_backend_supports_ekera_postprocessing():
+    from shor_common.classical_post import EkeraPostprocessingConfig
+
+    config = EkeraPostprocessingConfig(frequency_search_bound=2)
+    result = shor_order_finding_attempt(
+        N=15,
+        a=2,
+        num_control_qubits=8,
+        rng=np.random.default_rng(2),
+        postprocess_mode="ekera",
+        ekera_config=config,
+        standard_backend=ANALYTIC_STANDARD_BACKEND,
+        analytic_window=20,
+    )
+
+    assert result["order"] == 4
+    assert result["ekera_config"] == config.to_dict()
 
 
 def test_standard_even_number_shortcuts_immediately():

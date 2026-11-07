@@ -1,0 +1,89 @@
+{
+  "description": "Single-file Ekera post-processing grid for D=0 versus D=1. Exact power-of-two multiplicative orders r=2^1,...,2^12, odd semiprime N with L=ceil(log2(N)) <= 16, t=2L+1. Global smoothness bounds S=cm satisfy c=S/L>1 for every instance. All R1/2^(L+1)<R0/2^L.",
+  "fixed_B": 10,
+  "fixed_smoothness_bound": 51,
+  "smoothness_bounds": [
+    17,
+    34,
+    51
+  ],
+  "B_values": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "D_values": [
+    0,
+    1
+  ],
+  "instances": [
+    {
+      "N": 21,
+      "a": 13,
+      "r": 2
+    },
+    {
+      "N": 39,
+      "a": 34,
+      "r": 4
+    },
+    {
+      "N": 85,
+      "a": 26,
+      "r": 8
+    },
+    {
+      "N": 85,
+      "a": 71,
+      "r": 16
+    },
+    {
+      "N": 291,
+      "a": 28,
+      "r": 32
+    },
+    {
+      "N": 579,
+      "a": 511,
+      "r": 64
+    },
+    {
+      "N": 1285,
+      "a": 266,
+      "r": 128
+    },
+    {
+      "N": 1285,
+      "a": 1031,
+      "r": 256
+    },
+    {
+      "N": 39939,
+      "a": 838,
+      "r": 512
+    },
+    {
+      "N": 39939,
+      "a": 23389,
+      "r": 1024
+    },
+    {
+      "N": 36867,
+      "a": 1945,
+      "r": 2048
+    },
+    {
+      "N": 36867,
+      "a": 25909,
+      "r": 4096
+    }
+  ]
+}

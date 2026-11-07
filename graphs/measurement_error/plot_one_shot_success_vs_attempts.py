@@ -38,7 +38,11 @@ from shor_common.shor_utils import (
     perfect_power_decomposition,
 )
 from shor_one_qubit.shor import shor_factor as kitaev_shor_factor
-from shor_standard.backends import STANDARD_BACKEND_CHOICES, STATEVECTOR_STANDARD_BACKEND
+from shor_standard.backends import (
+    ANALYTIC_STANDARD_BACKEND,
+    STANDARD_BACKEND_CHOICES,
+    STATEVECTOR_STANDARD_BACKEND,
+)
 from shor_standard.shor import shor_factor as standard_shor_factor
 
 
@@ -548,7 +552,7 @@ def main() -> None:
     print(f"Algorithm: {algorithms_display_label(algorithms)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
     print(f"Phase-estimation bits = {num_phase_bits}")
     print(f"Measurement bit-flip error: {measurement_bitflip_label(error_config)}")

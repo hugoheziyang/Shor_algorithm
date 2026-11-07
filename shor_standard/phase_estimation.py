@@ -2,6 +2,11 @@ from fractions import Fraction
 
 import numpy as np
 
+from shor_common.control_errors import (
+    apply_control_errors_at_site,
+    validate_control_errors,
+)
+
 from shor_common.errors import (
     apply_controlled_unitary_depolarizing_error,
     apply_measurement_bitflip,
@@ -10,7 +15,10 @@ from shor_common.errors import (
     validate_error_config,
 )
 
-from .qft import apply_inverse_qft_to_control
+from .qft import (
+    apply_inverse_qft_gatewise_to_control,
+    apply_inverse_qft_to_control,
+)
 
 
 def integer_to_bits(value: int, num_bits: int) -> list[int]:
@@ -19,7 +27,7 @@ def integer_to_bits(value: int, num_bits: int) -> list[int]:
     """
     if num_bits < 1:
         raise ValueError("num_bits must be >= 1")
-    if not (0 <= value < 2 ** num_bits):
+    if not (0 <= value < 2**num_bits):
         raise ValueError("value out of range for num_bits")
 
     return [(value >> shift) & 1 for shift in range(num_bits - 1, -1, -1)]
@@ -79,7 +87,7 @@ def apply_controlled_power_superposition(
     if work_state.ndim != 1:
         raise ValueError("initial_work_state must be a 1D array")
 
-    Q = 2 ** num_control_qubits
+    Q = 2**num_control_qubits
     psi = np.empty((Q, work_state.shape[0]), dtype=complex)
 
     for x in range(Q):
@@ -107,7 +115,7 @@ def apply_controlled_work_operator_to_control_qubit(
         raise ValueError("control_qubit out of range")
 
     psi = np.asarray(psi, dtype=complex)
-    Q = 2 ** num_control_qubits
+    Q = 2**num_control_qubits
     if psi.ndim != 2 or psi.shape[0] != Q:
         raise ValueError(f"psi must have shape ({Q}, M)")
 
@@ -123,15 +131,47 @@ def apply_controlled_work_operator_to_control_qubit(
 def _has_controlled_unitary_depolarizing_error(error_config) -> bool:
     error_config = validate_error_config(error_config)
     return (
-        (
-            error_config.controlled_unitary_depolarizing_probability is not None
-            and error_config.controlled_unitary_depolarizing_probability != 0.0
+        error_config.controlled_unitary_depolarizing_probability is not None
+        and error_config.controlled_unitary_depolarizing_probability != 0.0
+    ) or (
+        error_config.controlled_unitary_per_qubit_depolarizing_probability is not None
+        and error_config.controlled_unitary_per_qubit_depolarizing_probability != 0.0
+    )
+
+
+def _apply_configured_inverse_qft(
+    psi: np.ndarray,
+    num_control_qubits: int,
+    error_config,
+    rng=None,
+) -> np.ndarray:
+    """Apply the fast ideal IQFT or a configured gatewise noisy IQFT."""
+    error_config = validate_error_config(error_config)
+    single_qubit_stddev = error_config.inverse_qft_single_qubit_angle_error_stddev
+    if single_qubit_stddev not in (None, 0.0):
+        raise ValueError(
+            "standard QPE does not support inverse-QFT single-qubit angle noise"
         )
-        or (
-            error_config.controlled_unitary_per_qubit_depolarizing_probability
-            is not None
-            and error_config.controlled_unitary_per_qubit_depolarizing_probability != 0.0
+
+    coherent_overrotation = error_config.inverse_qft_coherent_overrotation or 0.0
+    two_qubit_stddev = error_config.inverse_qft_two_qubit_angle_error_stddev or 0.0
+    errors = validate_control_errors(error_config.control_errors, num_control_qubits)
+    for k in range(1, num_control_qubits + 1):
+        psi = apply_control_errors_at_site(
+            psi, errors, case=2, k=k, control_qubit=k - 1,
+            num_control_qubits=num_control_qubits,
         )
+    case3_errors = tuple(error for error in errors if error.case == 3)
+    if coherent_overrotation == 0.0 and two_qubit_stddev == 0.0 and not case3_errors:
+        return apply_inverse_qft_to_control(psi, num_control_qubits)
+    extra = {"control_errors": case3_errors} if case3_errors else {}
+    return apply_inverse_qft_gatewise_to_control(
+        psi,
+        num_control_qubits,
+        coherent_overrotation=coherent_overrotation,
+        two_qubit_angle_error_stddev=two_qubit_stddev,
+        rng=rng,
+        **extra,
     )
 
 
@@ -155,16 +195,21 @@ def apply_controlled_power_sequence(
         rng = np.random.default_rng()
 
     error_config = validate_error_config(error_config)
+    errors = validate_control_errors(error_config.control_errors, num_control_qubits)
     work_state = np.asarray(initial_work_state, dtype=complex)
     if work_state.ndim != 1:
         raise ValueError("initial_work_state must be a 1D array")
 
-    Q = 2 ** num_control_qubits
+    Q = 2**num_control_qubits
     psi = np.empty((Q, work_state.shape[0]), dtype=complex)
     psi[:, :] = work_state
     psi /= np.sqrt(Q)
 
     for control_qubit in range(num_control_qubits):
+        psi = apply_control_errors_at_site(
+            psi, errors, case=1, k=control_qubit + 1,
+            control_qubit=control_qubit, num_control_qubits=num_control_qubits,
+        )
         power = 2 ** (num_control_qubits - 1 - control_qubit)
         work_op = controlled_power_factory(power)
         psi = apply_controlled_work_operator_to_control_qubit(
@@ -173,7 +218,10 @@ def apply_controlled_power_sequence(
             control_qubit=control_qubit,
             num_control_qubits=num_control_qubits,
         )
-        phase_bit_number = control_qubit + 1
+        # Match the iterative-QPE convention: the U**(2**(j - 1)) block is
+        # associated with phase bit b_j.  With big-endian control indexing,
+        # control qubit q applies power 2**(t - 1 - q), hence j = t - q.
+        phase_bit_number = num_control_qubits - control_qubit
         if controlled_unitary_depolarizing_allowed_for_phase_bit(
             error_config,
             phase_bit_number,
@@ -228,12 +276,50 @@ def measure_control_register(psi: np.ndarray, rng=None) -> tuple[int, np.ndarray
     return outcome, collapsed_work_state
 
 
+def standard_phase_estimation_state(
+    initial_work_state: np.ndarray,
+    controlled_power_factory,
+    num_control_qubits: int,
+    error_config=None,
+    rng=None,
+) -> np.ndarray:
+    """Return the joint QPE state before measurement, including quantum faults.
+
+    Deterministic error configurations give a deterministic state. Stochastic
+    quantum noise, if configured, describes one trajectory sampled using rng.
+    Classical readout errors are applied by the measurement drivers only.
+    """
+    error_config = validate_error_config(error_config)
+    validate_control_errors(error_config.control_errors, num_control_qubits)
+    if _has_controlled_unitary_depolarizing_error(error_config) or any(
+        error.case == 1 for error in error_config.control_errors
+    ):
+        psi = apply_controlled_power_sequence(
+            initial_work_state=initial_work_state,
+            controlled_power_factory=controlled_power_factory,
+            num_control_qubits=num_control_qubits,
+            error_config=error_config,
+            rng=rng,
+        )
+    else:
+        psi = apply_controlled_power_superposition(
+            initial_work_state=initial_work_state,
+            controlled_power_factory=controlled_power_factory,
+            num_control_qubits=num_control_qubits,
+        )
+    return _apply_configured_inverse_qft(
+        psi, num_control_qubits, error_config, rng=rng,
+    )
+
+
 def standard_phase_estimation_with_bitflip_mask(
     initial_work_state: np.ndarray,
     controlled_power_factory,
     num_control_qubits: int,
     measurement_bitflip_mask: list[bool] | None = None,
     measurement_rng=None,
+    error_rng=None,
+    error_config=None,
 ) -> tuple[list[int], float, np.ndarray]:
     """
     Run standard phase estimation with an explicitly supplied measurement
@@ -245,23 +331,23 @@ def standard_phase_estimation_with_bitflip_mask(
     """
     if num_control_qubits < 1:
         raise ValueError("num_control_qubits must be >= 1")
+    error_config = validate_error_config(error_config)
 
     if measurement_rng is None:
         measurement_rng = np.random.default_rng()
+    if error_rng is None:
+        error_rng = measurement_rng
 
     if measurement_bitflip_mask is None:
         measurement_bitflip_mask = [False] * num_control_qubits
     elif len(measurement_bitflip_mask) != num_control_qubits:
-        raise ValueError(
-            "measurement_bitflip_mask must have length num_control_qubits"
-        )
+        raise ValueError("measurement_bitflip_mask must have length num_control_qubits")
 
-    psi = apply_controlled_power_superposition(
-        initial_work_state=initial_work_state,
-        controlled_power_factory=controlled_power_factory,
-        num_control_qubits=num_control_qubits,
+    psi = standard_phase_estimation_state(
+        initial_work_state, controlled_power_factory, num_control_qubits,
+        error_config=error_config,
+        rng=error_rng,
     )
-    psi = apply_inverse_qft_to_control(psi, num_control_qubits)
 
     measured_integer, final_work_state = measure_control_register(
         psi,
@@ -298,21 +384,11 @@ def standard_phase_estimation(
         rng = np.random.default_rng()
 
     error_config = validate_error_config(error_config)
-    if _has_controlled_unitary_depolarizing_error(error_config):
-        psi = apply_controlled_power_sequence(
-            initial_work_state=initial_work_state,
-            controlled_power_factory=controlled_power_factory,
-            num_control_qubits=num_control_qubits,
-            error_config=error_config,
-            rng=rng,
-        )
-    else:
-        psi = apply_controlled_power_superposition(
-            initial_work_state=initial_work_state,
-            controlled_power_factory=controlled_power_factory,
-            num_control_qubits=num_control_qubits,
-        )
-    psi = apply_inverse_qft_to_control(psi, num_control_qubits)
+    psi = standard_phase_estimation_state(
+        initial_work_state, controlled_power_factory, num_control_qubits,
+        error_config=error_config,
+        rng=rng,
+    )
 
     measured_integer, final_work_state = measure_control_register(psi, rng=rng)
     raw_bits = integer_to_bits(measured_integer, num_control_qubits)

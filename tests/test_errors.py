@@ -109,6 +109,33 @@ def test_validate_error_config_accepts_depolarizing_pauli_subset():
     }
 
 
+def test_validate_error_config_accepts_noisy_work_qubit_limit():
+    config = validate_error_config(
+        ErrorConfig(
+            controlled_unitary_per_qubit_depolarizing_probability=0.25,
+            controlled_unitary_depolarizing_num_work_qubits=5,
+        )
+    )
+
+    assert config.controlled_unitary_depolarizing_num_work_qubits == 5
+    assert config.to_dict()[
+        "controlled_unitary_depolarizing_num_work_qubits"
+    ] == 5
+
+
+@pytest.mark.parametrize("value", [-1, 2.5])
+def test_validate_error_config_rejects_invalid_noisy_work_qubit_limit(value):
+    with pytest.raises(
+        ValueError,
+        match="controlled_unitary_depolarizing_num_work_qubits",
+    ):
+        validate_error_config(
+            ErrorConfig(
+                controlled_unitary_depolarizing_num_work_qubits=value,
+            )
+        )
+
+
 def test_normalize_controlled_unitary_depolarizing_paulis_rejects_invalid_label():
     with pytest.raises(ValueError, match="X, Y, Z"):
         normalize_controlled_unitary_depolarizing_paulis(("X", "A"))
@@ -302,6 +329,44 @@ def test_choose_work_per_qubit_depolarizing_errors_respects_probability_extremes
     assert all(pauli == "X" for _, pauli in selected_pauli_errors)
 
 
+def test_depolarizing_samplers_respect_noisy_work_qubit_limit():
+    block_config = ErrorConfig(
+        controlled_unitary_depolarizing_probability=1.0,
+        controlled_unitary_depolarizing_num_work_qubits=5,
+    )
+    sampled_qubits = {
+        choose_work_depolarizing_error(
+            7,
+            error_config=block_config,
+            rng=np.random.default_rng(seed),
+        )[0]
+        for seed in range(50)
+    }
+    assert sampled_qubits <= set(range(5))
+
+    per_qubit_errors = choose_work_per_qubit_depolarizing_errors(
+        7,
+        error_config=ErrorConfig(
+            controlled_unitary_per_qubit_depolarizing_probability=1.0,
+            controlled_unitary_depolarizing_num_work_qubits=5,
+        ),
+        rng=np.random.default_rng(123),
+    )
+    assert [work_qubit for work_qubit, _ in per_qubit_errors] == list(range(5))
+
+
+def test_depolarizing_sampler_rejects_limit_above_register_size():
+    with pytest.raises(ValueError, match="cannot exceed"):
+        choose_work_per_qubit_depolarizing_errors(
+            5,
+            error_config=ErrorConfig(
+                controlled_unitary_per_qubit_depolarizing_probability=0.1,
+                controlled_unitary_depolarizing_num_work_qubits=6,
+            ),
+            rng=np.random.default_rng(123),
+        )
+
+
 def test_apply_work_qubit_pauli_x_on_joint_state():
     psi = np.array(
         [
@@ -402,6 +467,43 @@ def test_apply_controlled_unitary_per_qubit_depolarizing_error_when_forced():
     np.testing.assert_allclose(np.linalg.norm(out), np.linalg.norm(psi))
 
 
+def test_per_qubit_depolarizing_error_includes_extended_work_qubits():
+    psi = np.zeros((2, 64), dtype=complex)
+    psi[0, 0] = 1.0
+
+    out = apply_controlled_unitary_depolarizing_error(
+        psi,
+        error_config=ErrorConfig(
+            controlled_unitary_per_qubit_depolarizing_probability=1.0,
+            controlled_unitary_depolarizing_paulis=("X",),
+        ),
+        rng=np.random.default_rng(123),
+    )
+
+    expected = np.zeros_like(psi)
+    expected[0, 63] = 1.0
+    np.testing.assert_allclose(out, expected)
+
+
+def test_per_qubit_depolarizing_limit_leaves_added_qubit_ideal():
+    psi = np.zeros((2, 64), dtype=complex)
+    psi[0, 0] = 1.0
+
+    out = apply_controlled_unitary_depolarizing_error(
+        psi,
+        error_config=ErrorConfig(
+            controlled_unitary_per_qubit_depolarizing_probability=1.0,
+            controlled_unitary_depolarizing_paulis=("X",),
+            controlled_unitary_depolarizing_num_work_qubits=5,
+        ),
+        rng=np.random.default_rng(123),
+    )
+
+    expected = np.zeros_like(psi)
+    expected[0, 31] = 1.0
+    np.testing.assert_allclose(out, expected)
+
+
 def test_parse_measurement_bitflip_error_arg_supports_both_modes():
     assert parse_measurement_bitflip_error_arg(None) == ErrorConfig()
     assert parse_measurement_bitflip_error_arg("single") == ErrorConfig(
@@ -457,3 +559,55 @@ def test_measurement_bitflip_probability_format_and_title_suffix():
         )
         == " (measurement bit-flip error, p = 1e-1)"
     )
+
+
+def test_validate_error_config_accepts_coherent_inverse_qft_overrotation():
+    config = validate_error_config(ErrorConfig(inverse_qft_coherent_overrotation=0.125))
+
+    assert config.inverse_qft_coherent_overrotation == 0.125
+    assert config.to_dict() == {
+        "measurement_bitflip": False,
+        "inverse_qft_coherent_overrotation": 0.125,
+    }
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_validate_error_config_rejects_nonfinite_coherent_overrotation(value):
+    with pytest.raises(ValueError, match="inverse_qft_coherent_overrotation"):
+        validate_error_config(ErrorConfig(inverse_qft_coherent_overrotation=value))
+
+
+def test_validate_error_config_accepts_gaussian_inverse_qft_angle_errors():
+    config = validate_error_config(
+        ErrorConfig(
+            inverse_qft_single_qubit_angle_error_stddev=0.125,
+            inverse_qft_two_qubit_angle_error_stddev=0.25,
+        )
+    )
+
+    assert config.inverse_qft_single_qubit_angle_error_stddev == 0.125
+    assert config.inverse_qft_two_qubit_angle_error_stddev == 0.25
+    assert config.to_dict() == {
+        "measurement_bitflip": False,
+        "inverse_qft_single_qubit_angle_error_stddev": 0.125,
+        "inverse_qft_two_qubit_angle_error_stddev": 0.25,
+    }
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("inverse_qft_single_qubit_angle_error_stddev", -0.1),
+        ("inverse_qft_single_qubit_angle_error_stddev", np.nan),
+        ("inverse_qft_single_qubit_angle_error_stddev", np.inf),
+        ("inverse_qft_two_qubit_angle_error_stddev", -0.1),
+        ("inverse_qft_two_qubit_angle_error_stddev", np.nan),
+        ("inverse_qft_two_qubit_angle_error_stddev", np.inf),
+    ],
+)
+def test_validate_error_config_rejects_invalid_gaussian_angle_stddev(
+    field_name,
+    value,
+):
+    with pytest.raises(ValueError, match=field_name):
+        validate_error_config(ErrorConfig(**{field_name: value}))

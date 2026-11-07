@@ -2,6 +2,14 @@ import numpy as np
 import pytest
 
 from shor_common.errors import ErrorConfig
+from shor_common.modular_unitaries import (
+    IDENTITY_WORK_UNITARY_EXTENSION,
+    MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+)
+from shor_common.work_register_frames import (
+    HADAMARD_WORK_REGISTER_FRAME,
+    apply_work_register_hadamards,
+)
 import shor_one_qubit.shor as shor_module
 from shor_one_qubit.shor import (
     is_trivial_case,
@@ -44,6 +52,7 @@ def test_default_num_phase_bits():
 
 def test_default_max_attempts_depends_on_postprocess_mode():
     assert default_max_attempts("one_shot") == 1
+    assert default_max_attempts("ekera") == 1
     assert default_max_attempts("rescue") == 10
 
 
@@ -90,6 +99,111 @@ def test_shor_order_finding_attempt_accepts_fixed_work_register_size():
 
     assert result["num_work_qubits"] == 5
     assert result["final_work_state"].shape == (32,)
+
+
+def test_shor_order_finding_attempt_accepts_modular_block_extension():
+    result = shor_order_finding_attempt(
+        N=15,
+        a=2,
+        num_phase_bits=4,
+        num_work_qubits=5,
+        work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+        rng=np.random.default_rng(1234),
+    )
+
+    assert result["num_work_qubits"] == 5
+    assert result["final_work_state"].shape == (32,)
+    assert result["work_unitary_extension"] == MODULAR_BLOCKS_WORK_UNITARY_EXTENSION
+
+
+def test_kitaev_hadamard_frame_clean_distribution_matches_computational_frame():
+    for seed in range(10):
+        computational = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_phase_bits=6,
+            rng=np.random.default_rng(seed),
+        )
+        hadamard = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_phase_bits=6,
+            work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert hadamard["bits"] == computational["bits"]
+        assert hadamard["work_register_frame"] == HADAMARD_WORK_REGISTER_FRAME
+        np.testing.assert_allclose(
+            hadamard["final_work_state"],
+            apply_work_register_hadamards(computational["final_work_state"]),
+            atol=2e-12,
+        )
+
+
+def test_kitaev_hadamard_z_trajectory_matches_computational_x_trajectory():
+    computational_error = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.3,
+        controlled_unitary_depolarizing_paulis=("X",),
+    )
+    hadamard_error = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.3,
+        controlled_unitary_depolarizing_paulis=("Z",),
+    )
+
+    for seed in range(10):
+        computational = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_phase_bits=6,
+            error_config=computational_error,
+            rng=np.random.default_rng(seed),
+        )
+        hadamard = shor_order_finding_attempt(
+            N=15,
+            a=2,
+            num_phase_bits=6,
+            error_config=hadamard_error,
+            work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert hadamard["bits"] == computational["bits"]
+        np.testing.assert_allclose(
+            hadamard["final_work_state"],
+            apply_work_register_hadamards(computational["final_work_state"]),
+            atol=3e-12,
+        )
+
+
+def test_added_idle_qubit_is_neutral_with_original_qubit_noise():
+    error_config = ErrorConfig(
+        controlled_unitary_per_qubit_depolarizing_probability=0.2,
+        controlled_unitary_depolarizing_paulis=("X",),
+        controlled_unitary_depolarizing_num_work_qubits=5,
+    )
+
+    for seed in range(20):
+        baseline = shor_order_finding_attempt(
+            N=21,
+            a=11,
+            num_phase_bits=7,
+            num_work_qubits=5,
+            work_unitary_extension=MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+            error_config=error_config,
+            rng=np.random.default_rng(seed),
+        )
+        extended_identity = shor_order_finding_attempt(
+            N=21,
+            a=11,
+            num_phase_bits=7,
+            num_work_qubits=6,
+            work_unitary_extension=IDENTITY_WORK_UNITARY_EXTENSION,
+            error_config=error_config,
+            rng=np.random.default_rng(seed),
+        )
+
+        assert baseline["bits"] == extended_identity["bits"]
 
 
 def test_shor_order_finding_attempt_dispatches_one_shot(monkeypatch):
@@ -154,6 +268,47 @@ def test_shor_order_finding_attempt_dispatches_rescue(monkeypatch):
     assert result["order"] == 4
     assert result["postprocess_mode"] == "rescue"
     assert captured["postprocess_mode"] == "rescue"
+
+
+def test_shor_order_finding_attempt_dispatches_ekera_config(monkeypatch):
+    from shor_common.classical_post import EkeraPostprocessingConfig
+
+    captured = {}
+    monkeypatch.setattr(
+        shor_module,
+        "iterative_phase_estimation",
+        lambda initial_work_state, controlled_power_factory, num_bits, rng=None, error_config=None: (
+            [1, 0, 0, 0],
+            0.5,
+            np.array([1.0 + 0.0j]),
+        ),
+    )
+
+    def fake_recover_order_with_mode(
+        bits, a, N, postprocess_mode, ekera_config=None
+    ):
+        captured["postprocess_mode"] = postprocess_mode
+        captured["ekera_config"] = ekera_config
+        return 4
+
+    monkeypatch.setattr(
+        shor_module,
+        "recover_order_with_mode",
+        fake_recover_order_with_mode,
+    )
+    config = EkeraPostprocessingConfig(frequency_search_bound=3)
+    result = shor_module.shor_order_finding_attempt(
+        N=15,
+        a=2,
+        num_phase_bits=4,
+        postprocess_mode="ekera",
+        ekera_config=config,
+        rng=np.random.default_rng(1234),
+    )
+
+    assert result["order"] == 4
+    assert captured == {"postprocess_mode": "ekera", "ekera_config": config}
+    assert result["ekera_config"] == config.to_dict()
 
 
 def test_shor_order_finding_attempt_passes_error_config(monkeypatch):

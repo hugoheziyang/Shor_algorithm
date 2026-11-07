@@ -1,12 +1,17 @@
 from fractions import Fraction
 
 from shor_common.classical_post import (
+    EkeraPostprocessingConfig,
     bits_to_fraction,
     continued_fraction_expansion,
     convergents_from_cf,
     convergents,
     recover_order_from_fraction_one_shot,
     recover_order_from_bits_one_shot,
+    ekera_reduced_order_candidates,
+    recover_order_from_bits_ekera,
+    recover_order_from_frequency_ekera,
+    recover_order_from_reduced_candidate_ekera,
     reduce_to_order,
     recover_order_from_fraction,
     recover_order_from_bits,
@@ -58,6 +63,13 @@ def test_recover_order_from_fraction_one_shot():
     assert r == 4
 
 
+def test_one_shot_keeps_verified_convergent_denominator_without_reducing():
+    # The true order is 4, but 12 is a verified convergent denominator and the
+    # one-shot policy intentionally leaves it unreduced.
+    candidate = recover_order_from_fraction_one_shot(Fraction(5, 64), a=2, N=15)
+    assert candidate == 12
+
+
 def test_recover_order_from_fraction_one_shot_reduced_phase_returns_none():
     # A single hardware-like shot only reveals denominator 2 here, not the
     # full order 4, so post-processing should fail cleanly and rely on a rerun.
@@ -89,6 +101,70 @@ def test_recover_order_from_bits_one_shot_reduced_phase_returns_none():
     bits = [1, 0, 0, 0]  # 0.1000_2 = 1/2
     r = recover_order_from_bits_one_shot(bits, a=2, N=15)
     assert r is None
+
+
+def test_ekera_recovers_order_from_non_coprime_peak_index():
+    # For order 6, z=3 reduces the convergent denominator to 2. Ekera's
+    # cm-smooth completion recovers the missing factor 3 from the same shot.
+    assert recover_order_from_frequency_ekera(512, 10, a=2, N=21) == 6
+    assert recover_order_from_bits_ekera(
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        a=2,
+        N=21,
+    ) == 6
+
+
+def test_ekera_smooth_completion_can_recover_order_from_zero_peak():
+    # Here z=0 gives the reduced candidate r/gcd(r, 0) = 1. Because r=6 is
+    # cm-smooth for the default m=5 and c=10, Algorithm 2 completes 1 to 6.
+    assert recover_order_from_bits_ekera([0] * 11, a=11, N=21) == 6
+
+
+def test_ekera_frequency_search_recovers_neighboring_optimal_frequency():
+    without_search = recover_order_from_frequency_ekera(
+        177,
+        10,
+        a=2,
+        N=21,
+        config=EkeraPostprocessingConfig(frequency_search_bound=0),
+    )
+    with_search = recover_order_from_frequency_ekera(
+        177,
+        10,
+        a=2,
+        N=21,
+        config=EkeraPostprocessingConfig(frequency_search_bound=2),
+    )
+
+    assert without_search == 174
+    assert with_search == 6
+
+
+def test_ekera_uses_last_convergent_below_sqrt_q():
+    # 341/1024 is close to 1/3 and the last denominator below sqrt(1024)
+    # is therefore 3.
+    assert ekera_reduced_order_candidates(341, 10, 0) == {3}
+
+
+def test_ekera_reduced_candidate_completion_returns_exact_order():
+    assert recover_order_from_reduced_candidate_ekera(
+        2,
+        a=2,
+        N=21,
+        order_bit_bound=5,
+    ) == 6
+
+
+def test_ekera_accepts_tighter_explicit_order_bound_below_n():
+    config = EkeraPostprocessingConfig(order_bit_bound=3)
+
+    assert recover_order_from_frequency_ekera(
+        0,
+        10,
+        a=2,
+        N=21,
+        config=config,
+    ) == 6
 
 
 def test_shor_factors_from_order():

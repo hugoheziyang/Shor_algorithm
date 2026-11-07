@@ -6,6 +6,9 @@ from graphs.depolarizing_error.plot_hamming_distance_vs_error_probability import
     BLOCK_DEPOLARIZING_MODEL,
 )
 from graphs.depolarizing_error.plot_padding_phase_marker_experiment import (
+    INDEPENDENT_RANDOM_STREAM_MODE,
+    MATCHED_RANDOM_STREAM_MODE,
+    exact_clean_phase_distribution,
     marker_distance_to_order_phases,
     marker_phase_radians,
     marker_window_excess,
@@ -22,6 +25,7 @@ from graphs.depolarizing_error.plot_phase_estimation_distribution import (
     validate_stem_linewidth,
 )
 from shor_standard.backends import STATEVECTOR_STANDARD_BACKEND
+from shor_common.work_register_frames import HADAMARD_WORK_REGISTER_FRAME
 
 
 def test_random_marker_bins_are_distinct_nonzero_and_reproducible():
@@ -71,6 +75,62 @@ def test_marker_phase_is_exact_selected_bin():
     assert theta / (2.0 * np.pi) == pytest.approx(13.0 / 32.0)
 
 
+def test_exact_clean_distribution_has_no_shot_noise_for_power_of_two_order():
+    sample = exact_clean_phase_distribution(
+        algorithm=KITAEV_ALGORITHM,
+        true_order=4,
+        num_phase_bits=4,
+        num_work_qubits=4,
+    )
+
+    assert sample.sampling_mode == "exact"
+    assert sample.trials is None
+    assert [row.outcome_integer for row in sample.rows] == [0, 4, 8, 12]
+    assert all(row.count is None for row in sample.rows)
+    assert [row.probability for row in sample.rows] == pytest.approx([0.25] * 4)
+
+
+def test_exact_clean_distribution_matches_direct_qpe_sum_for_order_six():
+    true_order = 6
+    num_phase_bits = 4
+    num_bins = 1 << num_phase_bits
+    sample = exact_clean_phase_distribution(
+        algorithm=KITAEV_ALGORITHM,
+        true_order=true_order,
+        num_phase_bits=num_phase_bits,
+        num_work_qubits=5,
+    )
+
+    observed = np.zeros(num_bins, dtype=float)
+    for row in sample.rows:
+        observed[row.outcome_integer] = row.probability
+
+    x_values = np.arange(num_bins)
+    expected = np.zeros(num_bins, dtype=float)
+    for numerator in range(true_order):
+        eigenphase = numerator / true_order
+        for outcome in range(num_bins):
+            phase_offset = eigenphase - (outcome / num_bins)
+            amplitude = np.sum(
+                np.exp(2.0j * np.pi * x_values * phase_offset)
+            ) / num_bins
+            expected[outcome] += abs(amplitude) ** 2 / true_order
+
+    np.testing.assert_allclose(observed, expected, atol=2e-14)
+    assert np.sum(observed) == pytest.approx(1.0)
+
+
+def test_exact_clean_distribution_enforces_bin_budget():
+    with pytest.raises(ValueError, match="exact clean distribution"):
+        exact_clean_phase_distribution(
+            algorithm=KITAEV_ALGORITHM,
+            true_order=4,
+            num_phase_bits=5,
+            num_work_qubits=4,
+            max_exact_bins=16,
+        )
+
+
 def test_validate_stem_linewidth_accepts_positive_values_only():
     assert validate_stem_linewidth(None) is None
     assert validate_stem_linewidth(2) == 2.0
@@ -100,13 +160,70 @@ def test_noisy_marker_runs_reuse_each_trial_random_stream(monkeypatch):
         rng=np.random.default_rng(123),
         true_order=4,
         standard_backend=STATEVECTOR_STANDARD_BACKEND,
+        random_stream_mode=MATCHED_RANDOM_STREAM_MODE,
     )
 
     assert len(experiments) == 1
-    assert len(calls) == 8
-    for trial_start in (0, 4):
-        noisy_draws = [calls[index][1] for index in range(trial_start + 1, trial_start + 4)]
+    assert len(calls) == 6
+    for trial_start in (0, 3):
+        noisy_draws = [calls[index][1] for index in range(trial_start, trial_start + 3)]
         assert noisy_draws[0] == noisy_draws[1] == noisy_draws[2]
+
+
+def test_noisy_marker_runs_use_independent_streams_by_default(monkeypatch):
+    calls = []
+
+    def fake_run_phase_trial(**kwargs):
+        random_value = kwargs["rng"].random()
+        calls.append((kwargs["padding_phase_radians"], random_value))
+        return [0, 0, 0, 0]
+
+    monkeypatch.setattr(marker_module, "run_phase_trial", fake_run_phase_trial)
+
+    simulate_padding_marker_experiment(
+        N=15,
+        a=2,
+        algorithms=[KITAEV_ALGORITHM],
+        num_phase_bits=4,
+        trials=2,
+        error_model=BLOCK_DEPOLARIZING_MODEL,
+        error_probability=0.1,
+        marker_bins=[1, 5],
+        rng=np.random.default_rng(123),
+        true_order=4,
+        standard_backend=STATEVECTOR_STANDARD_BACKEND,
+        random_stream_mode=INDEPENDENT_RANDOM_STREAM_MODE,
+    )
+
+    assert len(calls) == 6
+    for trial_start in (0, 3):
+        noisy_draws = [calls[index][1] for index in range(trial_start, trial_start + 3)]
+        assert len(set(noisy_draws)) == 3
+
+
+def test_marker_simulation_passes_hadamard_frame_to_every_noisy_trial(monkeypatch):
+    frames = []
+
+    def fake_run_phase_trial(**kwargs):
+        frames.append(kwargs["work_register_frame"])
+        return [0, 0, 0, 0]
+
+    monkeypatch.setattr(marker_module, "run_phase_trial", fake_run_phase_trial)
+    simulate_padding_marker_experiment(
+        N=15,
+        a=2,
+        algorithms=[KITAEV_ALGORITHM],
+        num_phase_bits=4,
+        trials=2,
+        error_model=BLOCK_DEPOLARIZING_MODEL,
+        error_probability=0.1,
+        marker_bins=[1, 5],
+        rng=np.random.default_rng(123),
+        true_order=4,
+        work_register_frame=HADAMARD_WORK_REGISTER_FRAME,
+    )
+
+    assert frames == [HADAMARD_WORK_REGISTER_FRAME] * 6
 
 
 def test_marker_window_excess_uses_marker_minus_identity():
@@ -166,4 +283,7 @@ def test_padding_marker_main_writes_figure_and_summary(tmp_path, monkeypatch):
     summary_text = summaries[0].read_text(encoding="utf-8")
     assert "True order r = 4" in summary_text
     assert "Marker source = explicit --marker-bins" in summary_text
+    assert "Random stream mode = independent" in summary_text
+    assert "Clean distribution = exact ideal probability mass" in summary_text
+    assert "Work-register frame = computational" in summary_text
     assert "Probability differences are marker noisy minus theta=0 noisy" in summary_text

@@ -54,9 +54,12 @@ from graphs.depolarizing_error.plot_order_recovery_success_vs_order import (
     validate_error_probabilities,
 )
 from graphs.depolarizing_error.work_register import (
+    add_work_unitary_extension_argument,
     add_work_register_arguments,
     effective_work_qubits_for_N,
     resolve_work_qubits,
+    work_unitary_extension_display_label,
+    work_unitary_extension_filename_segment,
     work_register_display_label,
     work_register_filename_segment,
 )
@@ -66,7 +69,11 @@ from shor_common.errors import (
     ErrorConfig,
     normalize_controlled_unitary_depolarizing_paulis,
 )
-from shor_common.modular_unitaries import validate_padding_phase_radians
+from shor_common.modular_unitaries import (
+    IDENTITY_WORK_UNITARY_EXTENSION,
+    validate_padding_phase_radians,
+    work_unitary_phase_tail_start,
+)
 from shor_common.shor_utils import default_num_phase_bits
 from shor_one_qubit.shor import shor_order_finding_attempt as kitaev_order_attempt
 from shor_standard.backends import (
@@ -103,7 +110,7 @@ class PhaseOutcomeRow:
     bits: str
     outcome_integer: int
     phase_decimal: float
-    count: int
+    count: int | None
     probability: float
 
 
@@ -112,9 +119,10 @@ class PhaseDistributionSample:
     algorithm: str
     noise_label: str
     rows: list[PhaseOutcomeRow]
-    trials: int
+    trials: int | None
     num_phase_bits: int
     num_work_qubits: int
+    sampling_mode: str = "empirical"
 
 
 def bits_to_integer(bits: list[int]) -> int:
@@ -256,6 +264,7 @@ def sample_phase_distribution(
     num_work_qubits: int | None = None,
     noise_label: str = "clean",
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> PhaseDistributionSample:
     """
     Sample empirical phase-estimation outcomes for one algorithm/noise setting.
@@ -280,6 +289,7 @@ def sample_phase_distribution(
                 error_config=error_config,
                 num_work_qubits=num_work_qubits,
                 padding_phase_radians=padding_phase_radians,
+                work_unitary_extension=work_unitary_extension,
             )
         elif algorithm == STANDARD_ALGORITHM:
             result = standard_order_attempt(
@@ -292,6 +302,7 @@ def sample_phase_distribution(
                 standard_backend=standard_backend,
                 num_work_qubits=num_work_qubits,
                 padding_phase_radians=padding_phase_radians,
+                work_unitary_extension=work_unitary_extension,
             )
         else:
             raise ValueError("unknown algorithm")
@@ -336,6 +347,7 @@ def simulate_clean_noisy_phase_distributions(
     depolarizing_region=None,
     depolarizing_paulis: ControlledUnitaryDepolarizingPauliSpec = None,
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> list[PhaseDistributionSample]:
     padding_phase_radians = normalize_padding_phase_radians(
         padding_phase_radians
@@ -367,6 +379,7 @@ def simulate_clean_noisy_phase_distributions(
                 num_work_qubits=num_work_qubits,
                 noise_label="clean p=0",
                 padding_phase_radians=padding_phase_radians,
+                work_unitary_extension=work_unitary_extension,
             )
         )
         samples.append(
@@ -382,6 +395,7 @@ def simulate_clean_noisy_phase_distributions(
                 num_work_qubits=num_work_qubits,
                 noise_label=f"noisy {depolarizing_error_display_label(error_model, error_probability)}",
                 padding_phase_radians=padding_phase_radians,
+                work_unitary_extension=work_unitary_extension,
             )
         )
 
@@ -402,6 +416,8 @@ def output_filename_segment(
     distribution_style: str = DISTRIBUTION_STYLE_STEMS,
     smooth_sigma_bins: float = DEFAULT_SMOOTH_SIGMA_BINS,
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
 ) -> str:
     backend_segment = ""
     if STANDARD_ALGORITHM in normalize_algorithms(algorithms):
@@ -414,6 +430,7 @@ def output_filename_segment(
         f"{depolarizing_pauli_filename_segment(depolarizing_paulis)}"
         f"{depolarizing_region_filename_segment(depolarizing_region)}"
         f"{padding_phase_filename_segment(padding_phase_radians)}"
+        f"{work_unitary_extension_filename_segment(work_unitary_extension, extra_work_qubits)}"
         f"{distribution_style_filename_segment(distribution_style, smooth_sigma_bins)}"
         f"{work_register_filename_segment(num_work_qubits)}"
     )
@@ -524,6 +541,8 @@ def plot_phase_estimation_distribution(
     smooth_sigma_bins: float = DEFAULT_SMOOTH_SIGMA_BINS,
     padding_phase_radians: float = 0.0,
     stem_linewidth: float | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
 ) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if distribution_style not in DISTRIBUTION_STYLE_CHOICES:
@@ -540,7 +559,12 @@ def plot_phase_estimation_distribution(
         N,
         num_work_qubits,
     )
-    has_padding = N < (1 << effective_num_work_qubits)
+    phase_tail_start = work_unitary_phase_tail_start(
+        N,
+        effective_num_work_qubits,
+        work_unitary_extension,
+    )
+    has_phase_tail = phase_tail_start < (1 << effective_num_work_qubits)
 
     samples_by_key = {
         (sample.algorithm, sample.noise_label): sample
@@ -647,7 +671,7 @@ def plot_phase_estimation_distribution(
                     zorder=0,
                 )
 
-        if has_padding and padding_phase_radians != 0.0:
+        if has_phase_tail and padding_phase_radians != 0.0:
             ax.axvline(
                 padding_eigenphase,
                 color="#6A4C93",
@@ -700,6 +724,12 @@ def plot_phase_estimation_distribution(
                     f"style = {distribution_style}",
                     f"region = {depolarizing_region_display_label(depolarizing_region)}",
                     work_register_display_label(num_work_qubits),
+                    work_unitary_extension_display_label(
+                        N,
+                        effective_num_work_qubits,
+                        work_unitary_extension,
+                        extra_work_qubits,
+                    ),
                     padding_phase_display_label(padding_phase_radians),
                 ]
             ),
@@ -740,6 +770,8 @@ def write_data_summary(
     smooth_sigma_bins: float = DEFAULT_SMOOTH_SIGMA_BINS,
     padding_phase_radians: float = 0.0,
     stem_linewidth: float | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
 ) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if distribution_style not in DISTRIBUTION_STYLE_CHOICES:
@@ -751,6 +783,7 @@ def write_data_summary(
     padding_phase_radians = normalize_padding_phase_radians(
         padding_phase_radians
     )
+    effective_work_qubits = effective_work_qubits_for_N(N, num_work_qubits)
 
     seed_label = "random" if seed is None else str(seed)
     lines = [
@@ -766,6 +799,8 @@ def write_data_summary(
         f"Depolarizing Pauli = {depolarizing_pauli_display_label(depolarizing_paulis)}",
         f"Controlled-U depolarizing region = {depolarizing_region_display_label(depolarizing_region)}",
         f"Work register = {work_register_display_label(num_work_qubits)}",
+        "Work-unitary extension = "
+        f"{work_unitary_extension_display_label(N, effective_work_qubits, work_unitary_extension, extra_work_qubits)}",
         f"Padded-state extension = {padding_phase_display_label(padding_phase_radians)}",
         f"Distribution style = {distribution_style}",
         f"Stem linewidth = {'default' if stem_linewidth is None else stem_linewidth}",
@@ -780,8 +815,9 @@ def write_data_summary(
         "  Phase values are decimal representations of measured m / 2^t.",
         "  Smoothed curves use a circular Gaussian kernel on the m / 2^t grid.",
         "  Light vertical guide lines mark exact phases s/r when r <= 128.",
-        "  For padded y >= N, U applies exp(i * theta) and U^power applies",
-        "  exp(i * power * theta). A dashed guide marks theta / (2 pi).",
+        "  On the stationary phase tail, U applies exp(i * theta) and",
+        "  U^power applies exp(i * power * theta). A dashed guide marks",
+        "  theta / (2 pi) when that tail is nonempty.",
         "",
     ]
 
@@ -853,8 +889,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help=(
-            "Base-unitary phase theta in radians for padded states y >= N; "
-            "default 0 keeps the identity extension"
+            "Base-unitary phase theta in radians for the stationary phase "
+            "tail; default 0 makes that tail stationary without a phase"
         ),
     )
     parser.add_argument(
@@ -875,7 +911,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_MAX_STATEVECTOR_AMPLITUDES,
     )
-    add_work_register_arguments(parser)
+    add_work_register_arguments(parser, include_extra_work_qubits=True)
+    add_work_unitary_extension_argument(parser)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--distribution-style",
@@ -944,6 +981,7 @@ def main() -> None:
             [args.N],
             requested_work_qubits=args.work_qubits,
             fixed_work_register=args.fixed_work_register,
+            extra_work_qubits=args.extra_work_qubits,
         )
         validate_statevector_budget(
             algorithms=algorithms,
@@ -978,6 +1016,7 @@ def main() -> None:
         depolarizing_region=args.depolarizing_region,
         depolarizing_paulis=depolarizing_paulis,
         padding_phase_radians=padding_phase_radians,
+        work_unitary_extension=args.work_unitary_extension,
     )
 
     suffix = output_filename_segment(
@@ -994,6 +1033,8 @@ def main() -> None:
         distribution_style=args.distribution_style,
         smooth_sigma_bins=smooth_sigma_bins,
         padding_phase_radians=padding_phase_radians,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
     )
     figure_output_path = (
         args.output
@@ -1025,6 +1066,8 @@ def main() -> None:
         smooth_sigma_bins=smooth_sigma_bins,
         padding_phase_radians=padding_phase_radians,
         stem_linewidth=stem_linewidth,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
     )
     write_data_summary(
         output_path=data_output_path,
@@ -1048,6 +1091,8 @@ def main() -> None:
         smooth_sigma_bins=smooth_sigma_bins,
         padding_phase_radians=padding_phase_radians,
         stem_linewidth=stem_linewidth,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
     )
 
     seed_label = "random" if args.seed is None else str(args.seed)
@@ -1066,6 +1111,15 @@ def main() -> None:
         f"{depolarizing_region_display_label(args.depolarizing_region)}"
     )
     print(f"Work register: {work_register_display_label(num_work_qubits)}")
+    print(
+        "Work-unitary extension: "
+        + work_unitary_extension_display_label(
+            args.N,
+            effective_work_qubits_for_N(args.N, num_work_qubits),
+            args.work_unitary_extension,
+            args.extra_work_qubits,
+        )
+    )
     print(f"Padded-state extension: {padding_phase_display_label(padding_phase_radians)}")
     print(f"Distribution style: {args.distribution_style}")
     print(f"Stem linewidth: {'default' if stem_linewidth is None else stem_linewidth}")

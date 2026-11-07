@@ -5,6 +5,8 @@ import math
 
 import numpy as np
 
+from .control_errors import ControlError, normalize_control_errors
+
 
 MEASUREMENT_BITFLIP_SINGLE_TOKEN = "single"
 CONTROLLED_UNITARY_DEPOLARIZING_ALL_RANGE = "all"
@@ -17,9 +19,7 @@ CONTROLLED_UNITARY_DEPOLARIZING_RANGE_CHOICES = (
     CONTROLLED_UNITARY_DEPOLARIZING_DANGEROUS_RANGE,
     CONTROLLED_UNITARY_DEPOLARIZING_SAFE_TAIL_RANGE,
 )
-ControlledUnitaryDepolarizingRangeSpec = (
-    str | tuple[str, ...] | list[str] | None
-)
+ControlledUnitaryDepolarizingRangeSpec = str | tuple[str, ...] | list[str] | None
 CONTROLLED_UNITARY_DEPOLARIZING_PAULI_CHOICES = ("X", "Y", "Z")
 ControlledUnitaryDepolarizingPauliSpec = str | tuple[str, ...] | list[str] | None
 
@@ -53,6 +53,30 @@ class ErrorConfig:
 
     If `controlled_unitary_depolarizing_paulis` is not None, then each sampled
     depolarizing hit chooses uniformly from that nonempty subset of X, Y, Z.
+
+    If `controlled_unitary_depolarizing_num_work_qubits` is not None, only
+    work qubits with indices below that count are eligible for depolarizing
+    hits. The selected Pauli still acts normally on the full work-register
+    statevector.
+
+    If `inverse_qft_coherent_overrotation` is set to a finite value epsilon,
+    every inverse-QFT phase-rotation angle theta is replaced by
+    (1 + epsilon) * theta. The same epsilon is used at all t(t-1)/2 logical
+    rotation locations, so this is a systematic coherent calibration error.
+
+    If `inverse_qft_single_qubit_angle_error_stddev` is set to a nonnegative
+    sigma_1q in radians, each of Kitaev's t-1 compiled feedback rotations gets
+    an independent additive angle sampled from N(0, sigma_1q^2).
+
+    If `inverse_qft_two_qubit_angle_error_stddev` is set to a nonnegative
+    sigma_2q in radians, each of standard QPE's t(t-1)/2 controlled-phase
+    rotations gets an independent additive angle sampled from N(0, sigma_2q^2).
+
+    `control_errors` is an ordered tuple of deterministic ControlError faults,
+    using the standard circuit's one-based wire/local-gate indices in both
+    implementations. Different sites follow circuit order; faults at the same
+    original site retain tuple order. Empty tuples preserve the fast ideal paths.
+
     """
 
     measurement_bitflip: bool = False
@@ -61,22 +85,31 @@ class ErrorConfig:
     controlled_unitary_per_qubit_depolarizing_probability: float | None = None
     controlled_unitary_depolarizing_allowed_phase_bits: tuple[int, ...] | None = None
     controlled_unitary_depolarizing_paulis: tuple[str, ...] | None = None
+    controlled_unitary_depolarizing_num_work_qubits: int | None = None
+    inverse_qft_coherent_overrotation: float | None = None
+    inverse_qft_single_qubit_angle_error_stddev: float | None = None
+    inverse_qft_two_qubit_angle_error_stddev: float | None = None
+    control_errors: tuple[ControlError, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """
         Return a plain dictionary representation for result payloads.
         """
         payload = {"measurement_bitflip": self.measurement_bitflip}
+        if self.control_errors:
+            payload["control_errors"] = [error.to_dict() for error in self.control_errors]
         if self.measurement_bitflip_probability is not None:
-            payload["measurement_bitflip_probability"] = self.measurement_bitflip_probability
+            payload["measurement_bitflip_probability"] = (
+                self.measurement_bitflip_probability
+            )
         if self.controlled_unitary_depolarizing_probability is not None:
-            payload[
-                "controlled_unitary_depolarizing_probability"
-            ] = self.controlled_unitary_depolarizing_probability
+            payload["controlled_unitary_depolarizing_probability"] = (
+                self.controlled_unitary_depolarizing_probability
+            )
         if self.controlled_unitary_per_qubit_depolarizing_probability is not None:
-            payload[
-                "controlled_unitary_per_qubit_depolarizing_probability"
-            ] = self.controlled_unitary_per_qubit_depolarizing_probability
+            payload["controlled_unitary_per_qubit_depolarizing_probability"] = (
+                self.controlled_unitary_per_qubit_depolarizing_probability
+            )
         if self.controlled_unitary_depolarizing_allowed_phase_bits is not None:
             payload["controlled_unitary_depolarizing_allowed_phase_bits"] = list(
                 self.controlled_unitary_depolarizing_allowed_phase_bits
@@ -84,6 +117,22 @@ class ErrorConfig:
         if self.controlled_unitary_depolarizing_paulis is not None:
             payload["controlled_unitary_depolarizing_paulis"] = list(
                 self.controlled_unitary_depolarizing_paulis
+            )
+        if self.controlled_unitary_depolarizing_num_work_qubits is not None:
+            payload["controlled_unitary_depolarizing_num_work_qubits"] = (
+                self.controlled_unitary_depolarizing_num_work_qubits
+            )
+        if self.inverse_qft_coherent_overrotation is not None:
+            payload["inverse_qft_coherent_overrotation"] = (
+                self.inverse_qft_coherent_overrotation
+            )
+        if self.inverse_qft_single_qubit_angle_error_stddev is not None:
+            payload["inverse_qft_single_qubit_angle_error_stddev"] = (
+                self.inverse_qft_single_qubit_angle_error_stddev
+            )
+        if self.inverse_qft_two_qubit_angle_error_stddev is not None:
+            payload["inverse_qft_two_qubit_angle_error_stddev"] = (
+                self.inverse_qft_two_qubit_angle_error_stddev
             )
         return payload
 
@@ -215,9 +264,7 @@ def controlled_unitary_depolarizing_phase_bits(
     m+1..2m, and safe-tail bits 2m+1..t. Multiple ranges mean the union.
     A None range means all controlled-U blocks remain eligible.
     """
-    normalized_ranges = normalize_controlled_unitary_depolarizing_ranges(
-        range_names
-    )
+    normalized_ranges = normalize_controlled_unitary_depolarizing_ranges(range_names)
     if normalized_ranges is None:
         return None
 
@@ -233,6 +280,19 @@ def controlled_unitary_depolarizing_phase_bits(
     return tuple(sorted(phase_bits))
 
 
+def _normalize_inverse_qft_angle_error_stddev(
+    value,
+    field_name: str,
+) -> float | None:
+    if value is None:
+        return None
+
+    sigma = float(value)
+    if not math.isfinite(sigma) or sigma < 0.0:
+        raise ValueError(f"{field_name} must be finite and >= 0")
+    return sigma
+
+
 def validate_error_config(error_config: ErrorConfig | None) -> ErrorConfig:
     """
     Normalize an optional error configuration.
@@ -242,6 +302,8 @@ def validate_error_config(error_config: ErrorConfig | None) -> ErrorConfig:
 
     if not isinstance(error_config, ErrorConfig):
         raise TypeError("error_config must be an ErrorConfig instance or None")
+
+    control_errors = normalize_control_errors(error_config.control_errors)
 
     depolarizing_probability = error_config.controlled_unitary_depolarizing_probability
 
@@ -269,23 +331,53 @@ def validate_error_config(error_config: ErrorConfig | None) -> ErrorConfig:
     else:
         p_per_qubit_depolarizing = None
 
-    allowed_phase_bits = (
-        normalize_controlled_unitary_depolarizing_allowed_phase_bits(
-            error_config.controlled_unitary_depolarizing_allowed_phase_bits
-        )
+    allowed_phase_bits = normalize_controlled_unitary_depolarizing_allowed_phase_bits(
+        error_config.controlled_unitary_depolarizing_allowed_phase_bits
     )
     depolarizing_paulis = normalize_controlled_unitary_depolarizing_paulis(
         error_config.controlled_unitary_depolarizing_paulis
+    )
+    noisy_work_qubits = error_config.controlled_unitary_depolarizing_num_work_qubits
+    if noisy_work_qubits is not None:
+        normalized_noisy_work_qubits = int(noisy_work_qubits)
+        if normalized_noisy_work_qubits != noisy_work_qubits:
+            raise ValueError(
+                "controlled_unitary_depolarizing_num_work_qubits must be an integer"
+            )
+        if normalized_noisy_work_qubits < 0:
+            raise ValueError(
+                "controlled_unitary_depolarizing_num_work_qubits must be >= 0"
+            )
+    else:
+        normalized_noisy_work_qubits = None
+
+    coherent_overrotation = error_config.inverse_qft_coherent_overrotation
+    if coherent_overrotation is not None:
+        coherent_overrotation = float(coherent_overrotation)
+        if not math.isfinite(coherent_overrotation):
+            raise ValueError("inverse_qft_coherent_overrotation must be finite")
+    single_qubit_angle_stddev = _normalize_inverse_qft_angle_error_stddev(
+        error_config.inverse_qft_single_qubit_angle_error_stddev,
+        "inverse_qft_single_qubit_angle_error_stddev",
+    )
+    two_qubit_angle_stddev = _normalize_inverse_qft_angle_error_stddev(
+        error_config.inverse_qft_two_qubit_angle_error_stddev,
+        "inverse_qft_two_qubit_angle_error_stddev",
     )
 
     if error_config.measurement_bitflip_probability is None:
         return ErrorConfig(
             measurement_bitflip=error_config.measurement_bitflip,
+            control_errors=control_errors,
             measurement_bitflip_probability=None,
             controlled_unitary_depolarizing_probability=p_depolarizing,
             controlled_unitary_per_qubit_depolarizing_probability=p_per_qubit_depolarizing,
             controlled_unitary_depolarizing_allowed_phase_bits=allowed_phase_bits,
             controlled_unitary_depolarizing_paulis=depolarizing_paulis,
+            controlled_unitary_depolarizing_num_work_qubits=normalized_noisy_work_qubits,
+            inverse_qft_coherent_overrotation=coherent_overrotation,
+            inverse_qft_single_qubit_angle_error_stddev=single_qubit_angle_stddev,
+            inverse_qft_two_qubit_angle_error_stddev=two_qubit_angle_stddev,
         )
 
     if not error_config.measurement_bitflip:
@@ -299,11 +391,16 @@ def validate_error_config(error_config: ErrorConfig | None) -> ErrorConfig:
 
     return ErrorConfig(
         measurement_bitflip=True,
+        control_errors=control_errors,
         measurement_bitflip_probability=p,
         controlled_unitary_depolarizing_probability=p_depolarizing,
         controlled_unitary_per_qubit_depolarizing_probability=p_per_qubit_depolarizing,
         controlled_unitary_depolarizing_allowed_phase_bits=allowed_phase_bits,
         controlled_unitary_depolarizing_paulis=depolarizing_paulis,
+        controlled_unitary_depolarizing_num_work_qubits=normalized_noisy_work_qubits,
+        inverse_qft_coherent_overrotation=coherent_overrotation,
+        inverse_qft_single_qubit_angle_error_stddev=single_qubit_angle_stddev,
+        inverse_qft_two_qubit_angle_error_stddev=two_qubit_angle_stddev,
     )
 
 
@@ -318,9 +415,7 @@ def controlled_unitary_depolarizing_allowed_for_phase_bit(
         raise ValueError("phase_bit_number must be a positive 1-indexed bit number")
 
     error_config = validate_error_config(error_config)
-    allowed_phase_bits = (
-        error_config.controlled_unitary_depolarizing_allowed_phase_bits
-    )
+    allowed_phase_bits = error_config.controlled_unitary_depolarizing_allowed_phase_bits
     if allowed_phase_bits is None:
         return True
     return int(phase_bit_number) in allowed_phase_bits
@@ -481,7 +576,10 @@ def choose_measurement_bitflip_mask(
         return mask
 
     random_draws = rng.random(num_bits)
-    return [bool(draw < error_config.measurement_bitflip_probability) for draw in random_draws]
+    return [
+        bool(draw < error_config.measurement_bitflip_probability)
+        for draw in random_draws
+    ]
 
 
 def apply_measurement_bitflip(bit: int, should_flip: bool) -> int:
@@ -523,8 +621,16 @@ def choose_work_depolarizing_error(
         raise ValueError("num_work_qubits must be nonnegative")
 
     error_config = validate_error_config(error_config)
+    noisy_work_qubits = error_config.controlled_unitary_depolarizing_num_work_qubits
+    if noisy_work_qubits is None:
+        noisy_work_qubits = num_work_qubits
+    if noisy_work_qubits > num_work_qubits:
+        raise ValueError(
+            "controlled_unitary_depolarizing_num_work_qubits cannot exceed "
+            "the simulated work-register size"
+        )
     p = error_config.controlled_unitary_depolarizing_probability
-    if p is None or p == 0.0 or num_work_qubits == 0:
+    if p is None or p == 0.0 or noisy_work_qubits == 0:
         return None
 
     if rng is None:
@@ -533,7 +639,7 @@ def choose_work_depolarizing_error(
     if rng.random() >= p:
         return None
 
-    work_qubit = int(rng.integers(0, num_work_qubits))
+    work_qubit = int(rng.integers(0, noisy_work_qubits))
     paulis = (
         error_config.controlled_unitary_depolarizing_paulis
         or CONTROLLED_UNITARY_DEPOLARIZING_PAULI_CHOICES
@@ -557,14 +663,22 @@ def choose_work_per_qubit_depolarizing_errors(
         raise ValueError("num_work_qubits must be nonnegative")
 
     error_config = validate_error_config(error_config)
+    noisy_work_qubits = error_config.controlled_unitary_depolarizing_num_work_qubits
+    if noisy_work_qubits is None:
+        noisy_work_qubits = num_work_qubits
+    if noisy_work_qubits > num_work_qubits:
+        raise ValueError(
+            "controlled_unitary_depolarizing_num_work_qubits cannot exceed "
+            "the simulated work-register size"
+        )
     p = error_config.controlled_unitary_per_qubit_depolarizing_probability
-    if p is None or p == 0.0 or num_work_qubits == 0:
+    if p is None or p == 0.0 or noisy_work_qubits == 0:
         return []
 
     if rng is None:
         rng = np.random.default_rng()
 
-    hit_mask = rng.random(num_work_qubits) < p
+    hit_mask = rng.random(noisy_work_qubits) < p
     hit_qubits = np.flatnonzero(hit_mask)
     if hit_qubits.size == 0:
         return []
@@ -575,8 +689,7 @@ def choose_work_per_qubit_depolarizing_errors(
     )
     paulis = rng.choice(pauli_choices, size=hit_qubits.size)
     return [
-        (int(work_qubit), str(pauli))
-        for work_qubit, pauli in zip(hit_qubits, paulis)
+        (int(work_qubit), str(pauli)) for work_qubit, pauli in zip(hit_qubits, paulis)
     ]
 
 

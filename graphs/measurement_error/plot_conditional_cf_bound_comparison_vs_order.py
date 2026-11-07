@@ -59,7 +59,6 @@ from shor_standard.analytic_sampling import QPEWindowMassDiagnostics
 from shor_standard.backends import (
     ANALYTIC_STANDARD_BACKEND,
     STANDARD_BACKEND_CHOICES,
-    STATEVECTOR_STANDARD_BACKEND,
 )
 
 
@@ -651,7 +650,7 @@ def main() -> None:
         parser.error(str(exc))
 
     analytic_window_diagnostics = None
-    if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+    if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
         analytic_window_diagnostics = analytic_window_mass_diagnostics_for_instances(
             instances=instances,
             num_phase_bits=args.bits,
@@ -730,7 +729,7 @@ def main() -> None:
     print(f"Saved data summary to: {data_output_path}")
     print("Comparison: standard and Kitaev Pr(A | s'=s) and Pr(A | s'!=s)")
     print(f"Standard backend: {args.standard_backend}")
-    if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+    if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
         print(f"Analytic window: {args.analytic_window}")
         print(
             "Analytic window captured mass: "

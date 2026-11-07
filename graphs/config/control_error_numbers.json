@@ -1,0 +1,5 @@
+{
+  "description": "Ten distinct-prime semiprimes sampled once by rejection from odd integers, one at each bit length L=5,...,14. Monte Carlo bases and trajectories are resampled at runtime.",
+  "generation_seed": 20261029,
+  "numbers": [21, 55, 77, 209, 481, 917, 1437, 2863, 5095, 10307]
+}

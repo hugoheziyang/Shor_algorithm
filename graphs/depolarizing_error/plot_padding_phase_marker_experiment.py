@@ -76,10 +76,16 @@ from graphs.depolarizing_error.plot_phase_estimation_distribution import (
     validate_stem_linewidth,
 )
 from graphs.depolarizing_error.work_register import (
+    add_work_register_frame_argument,
+    add_work_unitary_extension_argument,
     add_work_register_arguments,
     effective_work_qubits_for_N,
     resolve_work_qubits,
+    work_unitary_extension_display_label,
+    work_unitary_extension_filename_segment,
     work_register_display_label,
+    work_register_frame_display_label,
+    work_register_frame_filename_segment,
     work_register_filename_segment,
 )
 from shor_common.errors import (
@@ -87,7 +93,12 @@ from shor_common.errors import (
     ControlledUnitaryDepolarizingPauliSpec,
     ErrorConfig,
 )
+from shor_common.modular_unitaries import IDENTITY_WORK_UNITARY_EXTENSION
 from shor_common.shor_utils import default_num_phase_bits
+from shor_common.work_register_frames import (
+    COMPUTATIONAL_WORK_REGISTER_FRAME,
+    validate_work_register_frame,
+)
 from shor_one_qubit.shor import shor_order_finding_attempt as kitaev_order_attempt
 from shor_standard.backends import (
     STANDARD_BACKEND_CHOICES,
@@ -98,6 +109,14 @@ from shor_standard.shor import shor_order_finding_attempt as standard_order_atte
 
 DEFAULT_MARKER_COUNT = 3
 DEFAULT_MARKER_WINDOW_BINS = 2
+EXACT_PROBABILITY_CUTOFF = 1e-15
+INDEPENDENT_RANDOM_STREAM_MODE = "independent"
+MATCHED_RANDOM_STREAM_MODE = "matched"
+RANDOM_STREAM_MODE_CHOICES = (
+    INDEPENDENT_RANDOM_STREAM_MODE,
+    MATCHED_RANDOM_STREAM_MODE,
+)
+DEFAULT_RANDOM_STREAM_MODE = INDEPENDENT_RANDOM_STREAM_MODE
 MARKER_COLORS = (
     "#A23B2A",
     "#6A4C93",
@@ -114,6 +133,25 @@ class AlgorithmMarkerExperiment:
     clean: PhaseDistributionSample
     noisy_identity: PhaseDistributionSample
     noisy_markers: tuple[PhaseDistributionSample, ...]
+
+
+def normalize_random_stream_mode(random_stream_mode: str) -> str:
+    if random_stream_mode not in RANDOM_STREAM_MODE_CHOICES:
+        choices = ", ".join(RANDOM_STREAM_MODE_CHOICES)
+        raise ValueError(f"random-stream-mode must be one of: {choices}")
+    return random_stream_mode
+
+
+def random_stream_mode_display_label(random_stream_mode: str) -> str:
+    mode = normalize_random_stream_mode(random_stream_mode)
+    if mode == INDEPENDENT_RANDOM_STREAM_MODE:
+        return "independent noisy random streams"
+    return "matched noisy random streams"
+
+
+def random_stream_mode_filename_segment(random_stream_mode: str) -> str:
+    mode = normalize_random_stream_mode(random_stream_mode)
+    return f"_streams_{mode}"
 
 
 def circular_bin_distance(first: int, second: int, num_bins: int) -> int:
@@ -185,6 +223,8 @@ def run_phase_trial(
     standard_backend: str,
     num_work_qubits: int | None,
     padding_phase_radians: float,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
 ) -> list[int]:
     if algorithm == KITAEV_ALGORITHM:
         result = kitaev_order_attempt(
@@ -196,6 +236,8 @@ def run_phase_trial(
             error_config=error_config,
             num_work_qubits=num_work_qubits,
             padding_phase_radians=padding_phase_radians,
+            work_unitary_extension=work_unitary_extension,
+            work_register_frame=work_register_frame,
         )
     elif algorithm == STANDARD_ALGORITHM:
         result = standard_order_attempt(
@@ -208,6 +250,8 @@ def run_phase_trial(
             standard_backend=standard_backend,
             num_work_qubits=num_work_qubits,
             padding_phase_radians=padding_phase_radians,
+            work_unitary_extension=work_unitary_extension,
+            work_register_frame=work_register_frame,
         )
     else:
         raise ValueError("unknown algorithm")
@@ -243,6 +287,62 @@ def sample_from_counts(
     )
 
 
+def exact_clean_phase_distribution(
+    algorithm: str,
+    true_order: int,
+    num_phase_bits: int,
+    num_work_qubits: int,
+    max_exact_bins: int = DEFAULT_MAX_STATEVECTOR_AMPLITUDES,
+) -> PhaseDistributionSample:
+    """Return the exact ideal order-finding distribution, without shot noise."""
+    if true_order < 1:
+        raise ValueError("true_order must be >= 1")
+    if num_phase_bits < 1:
+        raise ValueError("num_phase_bits must be >= 1")
+    if max_exact_bins < 1:
+        raise ValueError("max_exact_bins must be >= 1")
+
+    num_bins = 1 << num_phase_bits
+    if num_bins > max_exact_bins:
+        raise ValueError(
+            "exact clean distribution requires one probability for each of "
+            f"Q = {num_bins} phase bins, exceeding the configured limit "
+            f"{max_exact_bins}; increase --max-statevector-amplitudes or "
+            "reduce --bits"
+        )
+
+    outcomes = np.arange(num_bins, dtype=float)
+    probabilities = np.zeros(num_bins, dtype=float)
+    for numerator in range(true_order):
+        delta = (numerator / true_order) - (outcomes / num_bins)
+        delta -= np.round(delta)
+        probabilities += (np.sinc(num_bins * delta) / np.sinc(delta)) ** 2
+    probabilities /= true_order
+    probabilities[probabilities < EXACT_PROBABILITY_CUTOFF] = 0.0
+    probabilities /= float(np.sum(probabilities))
+
+    rows = [
+        PhaseOutcomeRow(
+            bits=format(outcome, f"0{num_phase_bits}b"),
+            outcome_integer=outcome,
+            phase_decimal=outcome / num_bins,
+            count=None,
+            probability=float(probability),
+        )
+        for outcome, probability in enumerate(probabilities)
+        if probability > 0.0
+    ]
+    return PhaseDistributionSample(
+        algorithm=algorithm,
+        noise_label="clean p=0 (exact)",
+        rows=rows,
+        trials=None,
+        num_phase_bits=num_phase_bits,
+        num_work_qubits=num_work_qubits,
+        sampling_mode="exact",
+    )
+
+
 def simulate_padding_marker_experiment(
     N: int,
     a: int,
@@ -258,11 +358,17 @@ def simulate_padding_marker_experiment(
     num_work_qubits: int | None = None,
     depolarizing_region=None,
     depolarizing_paulis: ControlledUnitaryDepolarizingPauliSpec = None,
+    random_stream_mode: str = DEFAULT_RANDOM_STREAM_MODE,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
+    max_exact_clean_bins: int = DEFAULT_MAX_STATEVECTOR_AMPLITUDES,
 ) -> list[AlgorithmMarkerExperiment]:
     if trials < 1:
         raise ValueError("trials must be >= 1")
     marker_bins = validate_marker_bins(marker_bins, num_phase_bits)
     algorithms = normalize_algorithms(algorithms)
+    random_stream_mode = normalize_random_stream_mode(random_stream_mode)
+    work_register_frame = validate_work_register_frame(work_register_frame)
     allowed_phase_bits = depolarizing_region_phase_bits(
         num_phase_bits=num_phase_bits,
         true_order=true_order,
@@ -279,37 +385,43 @@ def simulate_padding_marker_experiment(
 
     experiments = []
     for algorithm in algorithms:
-        clean_counts: Counter[int] = Counter()
         identity_counts: Counter[int] = Counter()
         marker_counts = {marker_bin: Counter() for marker_bin in marker_bins}
 
-        for _ in range(trials):
-            clean_seed = int(rng.integers(0, max_seed, dtype=np.uint64))
-            noisy_seed = int(rng.integers(0, max_seed, dtype=np.uint64))
+        clean_sample = exact_clean_phase_distribution(
+            algorithm=algorithm,
+            true_order=true_order,
+            num_phase_bits=num_phase_bits,
+            num_work_qubits=effective_work_qubits,
+            max_exact_bins=max_exact_clean_bins,
+        )
 
-            clean_bits = run_phase_trial(
-                N=N,
-                a=a,
-                algorithm=algorithm,
-                num_phase_bits=num_phase_bits,
-                rng=np.random.default_rng(clean_seed),
-                error_config=ErrorConfig(),
-                standard_backend=standard_backend,
-                num_work_qubits=num_work_qubits,
-                padding_phase_radians=0.0,
-            )
-            clean_counts[bits_to_integer(clean_bits)] += 1
+        for _ in range(trials):
+            identity_seed = int(rng.integers(0, max_seed, dtype=np.uint64))
+            if random_stream_mode == MATCHED_RANDOM_STREAM_MODE:
+                marker_seeds = {
+                    marker_bin: identity_seed for marker_bin in marker_bins
+                }
+            else:
+                marker_seeds = {
+                    marker_bin: int(
+                        rng.integers(0, max_seed, dtype=np.uint64)
+                    )
+                    for marker_bin in marker_bins
+                }
 
             identity_bits = run_phase_trial(
                 N=N,
                 a=a,
                 algorithm=algorithm,
                 num_phase_bits=num_phase_bits,
-                rng=np.random.default_rng(noisy_seed),
+                rng=np.random.default_rng(identity_seed),
                 error_config=noisy_error_config,
                 standard_backend=standard_backend,
                 num_work_qubits=num_work_qubits,
                 padding_phase_radians=0.0,
+                work_unitary_extension=work_unitary_extension,
+                work_register_frame=work_register_frame,
             )
             identity_counts[bits_to_integer(identity_bits)] += 1
 
@@ -319,7 +431,7 @@ def simulate_padding_marker_experiment(
                     a=a,
                     algorithm=algorithm,
                     num_phase_bits=num_phase_bits,
-                    rng=np.random.default_rng(noisy_seed),
+                    rng=np.random.default_rng(marker_seeds[marker_bin]),
                     error_config=noisy_error_config,
                     standard_backend=standard_backend,
                     num_work_qubits=num_work_qubits,
@@ -327,20 +439,15 @@ def simulate_padding_marker_experiment(
                         marker_bin,
                         num_phase_bits,
                     ),
+                    work_unitary_extension=work_unitary_extension,
+                    work_register_frame=work_register_frame,
                 )
                 marker_counts[marker_bin][bits_to_integer(marker_bits)] += 1
 
         experiments.append(
             AlgorithmMarkerExperiment(
                 algorithm=algorithm,
-                clean=sample_from_counts(
-                    algorithm=algorithm,
-                    noise_label="clean p=0",
-                    counts=clean_counts,
-                    trials=trials,
-                    num_phase_bits=num_phase_bits,
-                    num_work_qubits=effective_work_qubits,
-                ),
+                clean=clean_sample,
                 noisy_identity=sample_from_counts(
                     algorithm=algorithm,
                     noise_label="noisy identity padding",
@@ -491,6 +598,10 @@ def plot_padding_marker_experiment(
     difference_y_max: float | None = None,
     y_axis_format: str = Y_AXIS_FORMAT_AUTO,
     stem_linewidth: float | None = None,
+    random_stream_mode: str = DEFAULT_RANDOM_STREAM_MODE,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
 ) -> None:
     if distribution_style not in DISTRIBUTION_STYLE_CHOICES:
         raise ValueError("unknown distribution style")
@@ -498,10 +609,12 @@ def plot_padding_marker_experiment(
         raise ValueError("unknown y-axis format")
     smooth_sigma_bins = validate_smooth_sigma_bins(smooth_sigma_bins)
     stem_linewidth = validate_stem_linewidth(stem_linewidth)
+    random_stream_mode = normalize_random_stream_mode(random_stream_mode)
+    work_register_frame = validate_work_register_frame(work_register_frame)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     num_bins = 1 << num_phase_bits
-    figure_height = 5.0 if len(experiments) == 1 else 4.25 * len(experiments)
+    figure_height = 5.3 if len(experiments) == 1 else 4.4 * len(experiments)
     fig, axes = plt.subplots(
         len(experiments),
         2,
@@ -522,7 +635,7 @@ def plot_padding_marker_experiment(
                 experiment.clean.rows,
                 num_phase_bits,
                 color="#1F6F78",
-                label="clean p=0",
+                label="clean p=0 (exact)",
                 distribution_style=distribution_style,
                 smooth_sigma_bins=smooth_sigma_bins,
                 stem_linewidth=stem_linewidth,
@@ -628,7 +741,7 @@ def plot_padding_marker_experiment(
         difference_ax.set_title(
             f"{display_algorithm}: marker noisy minus theta=0 noisy"
         )
-        distribution_ax.set_ylabel("Empirical probability")
+        distribution_ax.set_ylabel("Probability")
         difference_ax.set_ylabel("Probability difference")
         for ax in (distribution_ax, difference_ax):
             ax.grid(True, alpha=0.2)
@@ -653,7 +766,8 @@ def plot_padding_marker_experiment(
                 [
                     f"t = {num_phase_bits}",
                     f"Q = {num_bins}",
-                    f"trials = {trials}",
+                    f"noisy trials = {trials}",
+                    "clean = exact",
                     depolarizing_error_display_label(
                         error_model,
                         error_probability,
@@ -664,14 +778,26 @@ def plot_padding_marker_experiment(
                 [
                     f"Pauli = {depolarizing_pauli_display_label(depolarizing_paulis)}",
                     f"region = {depolarizing_region_display_label(depolarizing_region)}",
-                    work_register_display_label(num_work_qubits),
+                    work_register_frame_display_label(work_register_frame),
                 ]
             ),
-            f"marker bins = {', '.join(str(value) for value in marker_bins)} | paired noisy random streams",
+            " | ".join(
+                [
+                    work_register_display_label(num_work_qubits),
+                    work_unitary_extension_display_label(
+                        N,
+                        effective_work_qubits_for_N(N, num_work_qubits),
+                        work_unitary_extension,
+                        extra_work_qubits,
+                    ),
+                ]
+            ),
+            f"marker bins = {', '.join(str(value) for value in marker_bins)} | "
+            f"{random_stream_mode_display_label(random_stream_mode)}",
         ]
     )
-    fig.text(0.5, 0.012, footer, ha="center", va="bottom", fontsize=8.4)
-    fig.tight_layout(rect=(0, 0.105, 1, 0.965))
+    fig.text(0.5, 0.008, footer, ha="center", va="bottom", fontsize=8.4)
+    fig.tight_layout(rect=(0, 0.145, 1, 0.965))
     fig.savefig(output_path, dpi=200)
     plt.close(fig)
 
@@ -694,6 +820,10 @@ def output_filename_segment(
     depolarizing_paulis: ControlledUnitaryDepolarizingPauliSpec = None,
     distribution_style: str = DISTRIBUTION_STYLE_SMOOTH,
     smooth_sigma_bins: float = DEFAULT_SMOOTH_SIGMA_BINS,
+    random_stream_mode: str = DEFAULT_RANDOM_STREAM_MODE,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
 ) -> str:
     backend_segment = ""
     if STANDARD_ALGORITHM in normalize_algorithms(algorithms):
@@ -709,6 +839,9 @@ def output_filename_segment(
         f"{depolarizing_pauli_filename_segment(depolarizing_paulis)}"
         f"{depolarizing_region_filename_segment(depolarizing_region)}"
         f"{marker_bins_filename_segment(marker_bins)}"
+        f"{random_stream_mode_filename_segment(random_stream_mode)}"
+        f"{work_unitary_extension_filename_segment(work_unitary_extension, extra_work_qubits)}"
+        f"{work_register_frame_filename_segment(work_register_frame)}"
         f"{distribution_style_filename_segment(distribution_style, smooth_sigma_bins)}"
         f"{work_register_filename_segment(num_work_qubits)}"
     )
@@ -736,10 +869,17 @@ def write_data_summary(
     distribution_style: str = DISTRIBUTION_STYLE_SMOOTH,
     smooth_sigma_bins: float = DEFAULT_SMOOTH_SIGMA_BINS,
     stem_linewidth: float | None = None,
+    random_stream_mode: str = DEFAULT_RANDOM_STREAM_MODE,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    extra_work_qubits: int | None = None,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
 ) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     num_bins = 1 << num_phase_bits
     seed_label = "random" if seed is None else str(seed)
+    random_stream_mode = normalize_random_stream_mode(random_stream_mode)
+    work_register_frame = validate_work_register_frame(work_register_frame)
+    effective_work_qubits = effective_work_qubits_for_N(N, num_work_qubits)
     lines = [
         "Padding-Phase Marker Experiment Summary",
         f"N = {N}",
@@ -749,18 +889,27 @@ def write_data_summary(
         f"Standard backend = {standard_backend}",
         f"Phase-estimation bits t = {num_phase_bits}",
         f"Phase bins Q = {num_bins}",
-        f"Trials per distribution = {trials}",
+        "Clean distribution = exact ideal probability mass (no Monte Carlo)",
+        f"Trials per noisy distribution = {trials}",
         f"Depolarizing error = {depolarizing_error_display_label(error_model, error_probability)}",
         f"Depolarizing Pauli = {depolarizing_pauli_display_label(depolarizing_paulis)}",
         f"Controlled-U depolarizing region = {depolarizing_region_display_label(depolarizing_region)}",
         f"Work register = {work_register_display_label(num_work_qubits)}",
+        "Work-unitary extension = "
+        f"{work_unitary_extension_display_label(N, effective_work_qubits, work_unitary_extension, extra_work_qubits)}",
+        f"Work-register frame = {work_register_frame_display_label(work_register_frame)}",
         f"Marker source = {marker_source}",
+        f"Random stream mode = {random_stream_mode}",
         f"Marker window radius = {marker_window_bins} bins",
         f"Distribution style = {distribution_style}",
         f"Stem linewidth = {'default' if stem_linewidth is None else stem_linewidth}",
         f"Smooth sigma bins = {smooth_sigma_bins}",
         f"Seed = {seed_label}",
-        "Noisy identity and marker runs use matched random seeds per trial.",
+        (
+            "Noisy identity and marker runs use independent random streams."
+            if random_stream_mode == INDEPENDENT_RANDOM_STREAM_MODE
+            else "Noisy identity and marker runs use matched random seeds per trial."
+        ),
         "Probability differences are marker noisy minus theta=0 noisy.",
         "",
         "Markers:",
@@ -815,14 +964,15 @@ def write_data_summary(
                 [
                     "",
                     f"{sample.noise_label}",
-                    "  bits | outcome integer m | decimal phase | count | empirical probability",
+                    "  bits | outcome integer m | decimal phase | count | probability",
                 ]
             )
             for row in sample.rows:
+                count_text = "exact" if row.count is None else str(row.count)
                 lines.append(
                     "  "
                     f"{row.bits} | {row.outcome_integer:>17} | "
-                    f"{row.phase_decimal:>13.8f} | {row.count:>7} | "
+                    f"{row.phase_decimal:>13.8f} | {count_text:>7} | "
                     f"{row.probability:>21.8f}"
                 )
 
@@ -832,8 +982,8 @@ def write_data_summary(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare fixed padded-state eigenphase markers against a matched "
-            "noisy identity-padding baseline."
+            "Compare fixed stationary-tail eigenphase markers against a "
+            "noisy zero-phase baseline."
         )
     )
     parser.add_argument("N", type=int, help="Composite number to analyze")
@@ -888,6 +1038,15 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Circular radius around each marker used in summary statistics",
     )
     parser.add_argument(
+        "--random-stream-mode",
+        choices=RANDOM_STREAM_MODE_CHOICES,
+        default=DEFAULT_RANDOM_STREAM_MODE,
+        help=(
+            "Use independent noisy streams for experimentally realistic "
+            "ensembles, or matched streams for a controlled diagnostic"
+        ),
+    )
+    parser.add_argument(
         "--standard-backend",
         choices=STANDARD_BACKEND_CHOICES,
         default=STATEVECTOR_STANDARD_BACKEND,
@@ -896,8 +1055,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--max-statevector-amplitudes",
         type=int,
         default=DEFAULT_MAX_STATEVECTOR_AMPLITUDES,
+        help=(
+            "Maximum standard-statevector amplitudes and maximum number "
+            "of exact clean-reference phase bins"
+        ),
     )
-    add_work_register_arguments(parser)
+    add_work_register_arguments(parser, include_extra_work_qubits=True)
+    add_work_unitary_extension_argument(parser)
+    add_work_register_frame_argument(parser)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--distribution-style",
@@ -913,7 +1078,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--stem-linewidth",
         type=float,
         default=None,
-        help="Optional linewidth for empirical distribution stems",
+        help="Optional linewidth for probability-distribution stems",
     )
     parser.add_argument("--y-max", type=float, default=None)
     parser.add_argument("--difference-y-max", type=float, default=None)
@@ -943,6 +1108,17 @@ def main() -> None:
         )
         if num_phase_bits < 1:
             raise ValueError("bits must be >= 1")
+        if args.max_statevector_amplitudes < 1:
+            raise ValueError("max-statevector-amplitudes must be >= 1")
+        exact_clean_bins = 1 << num_phase_bits
+        if exact_clean_bins > args.max_statevector_amplitudes:
+            raise ValueError(
+                "exact clean distribution requires "
+                f"Q={exact_clean_bins} phase bins, which exceeds "
+                "--max-statevector-amplitudes="
+                f"{args.max_statevector_amplitudes}; increase the limit or "
+                "reduce --bits"
+            )
         if args.trials < 1:
             raise ValueError("trials must be >= 1")
         if args.marker_window_bins < 0:
@@ -953,11 +1129,15 @@ def main() -> None:
             raise ValueError("difference-y-max must be > 0")
         smooth_sigma_bins = validate_smooth_sigma_bins(args.smooth_sigma_bins)
         stem_linewidth = validate_stem_linewidth(args.stem_linewidth)
+        random_stream_mode = normalize_random_stream_mode(
+            args.random_stream_mode
+        )
         validate_depolarizing_standard_backend(algorithms, args.standard_backend)
         num_work_qubits = resolve_work_qubits(
             [args.N],
             requested_work_qubits=args.work_qubits,
             fixed_work_register=args.fixed_work_register,
+            extra_work_qubits=args.extra_work_qubits,
         )
         validate_statevector_budget(
             algorithms=algorithms,
@@ -1001,6 +1181,10 @@ def main() -> None:
         num_work_qubits=num_work_qubits,
         depolarizing_region=args.depolarizing_region,
         depolarizing_paulis=depolarizing_paulis,
+        random_stream_mode=random_stream_mode,
+        work_unitary_extension=args.work_unitary_extension,
+        work_register_frame=args.work_register_frame,
+        max_exact_clean_bins=args.max_statevector_amplitudes,
     )
 
     suffix = output_filename_segment(
@@ -1017,6 +1201,10 @@ def main() -> None:
         depolarizing_paulis=depolarizing_paulis,
         distribution_style=args.distribution_style,
         smooth_sigma_bins=smooth_sigma_bins,
+        random_stream_mode=random_stream_mode,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
+        work_register_frame=args.work_register_frame,
     )
     figure_output_path = (
         args.output
@@ -1048,6 +1236,10 @@ def main() -> None:
         difference_y_max=args.difference_y_max,
         y_axis_format=args.y_format,
         stem_linewidth=stem_linewidth,
+        random_stream_mode=random_stream_mode,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
+        work_register_frame=args.work_register_frame,
     )
     write_data_summary(
         output_path=data_output_path,
@@ -1071,6 +1263,10 @@ def main() -> None:
         distribution_style=args.distribution_style,
         smooth_sigma_bins=smooth_sigma_bins,
         stem_linewidth=stem_linewidth,
+        random_stream_mode=random_stream_mode,
+        work_unitary_extension=args.work_unitary_extension,
+        extra_work_qubits=args.extra_work_qubits,
+        work_register_frame=args.work_register_frame,
     )
 
     print(f"Saved figure to: {figure_output_path}")
@@ -1078,7 +1274,12 @@ def main() -> None:
     print(f"N = {args.N}, a = {args.a}, true order r = {instance.true_order}")
     print(f"Phase-estimation bits t = {num_phase_bits}, Q = {1 << num_phase_bits}")
     print(f"Marker bins = {marker_bins} ({marker_source})")
-    print(f"Trials per distribution = {args.trials}")
+    print(
+        "Random stream mode: "
+        + random_stream_mode_display_label(random_stream_mode)
+    )
+    print("Clean distribution = exact ideal probability mass")
+    print(f"Trials per noisy distribution = {args.trials}")
     print(
         "Algorithms = "
         + ", ".join(algorithm_display_label(value) for value in algorithms)
@@ -1093,6 +1294,19 @@ def main() -> None:
         + depolarizing_region_display_label(args.depolarizing_region)
     )
     print(f"Work register: {work_register_display_label(num_work_qubits)}")
+    print(
+        "Work-register frame: "
+        + work_register_frame_display_label(args.work_register_frame)
+    )
+    print(
+        "Work-unitary extension: "
+        + work_unitary_extension_display_label(
+            args.N,
+            effective_work_qubits_for_N(args.N, num_work_qubits),
+            args.work_unitary_extension,
+            args.extra_work_qubits,
+        )
+    )
     print(f"Stem linewidth: {'default' if stem_linewidth is None else stem_linewidth}")
     print(f"Elapsed time: {time.perf_counter() - start_time:.2f} s")
 

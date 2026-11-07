@@ -1,0 +1,89 @@
+{
+  "description": "Ekera D=0 vs D=1 post-processing grid, 12 verified odd semiprime (N,a) instances with non-power-of-two orders 3 <= r <= 3840, L=ceil(log2(N)) <= 16 and t=2L+1. Each instance has R1/2^(L+1) < R0/2^L, R_D=2^(L+D) mod N. Smoothness S=cL with global S=17,34,51 ensures c>1 for all instances.",
+  "fixed_B": 10,
+  "fixed_smoothness_bound": 51,
+  "smoothness_bounds": [
+    17,
+    34,
+    51
+  ],
+  "B_values": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "D_values": [
+    0,
+    1
+  ],
+  "instances": [
+    {
+      "N": 5461,
+      "a": 1670,
+      "r": 3
+    },
+    {
+      "N": 5459,
+      "a": 1695,
+      "r": 6
+    },
+    {
+      "N": 5459,
+      "a": 871,
+      "r": 12
+    },
+    {
+      "N": 5383,
+      "a": 164,
+      "r": 24
+    },
+    {
+      "N": 10871,
+      "a": 605,
+      "r": 48
+    },
+    {
+      "N": 43679,
+      "a": 1370,
+      "r": 96
+    },
+    {
+      "N": 10565,
+      "a": 52,
+      "r": 192
+    },
+    {
+      "N": 20303,
+      "a": 1604,
+      "r": 384
+    },
+    {
+      "N": 20303,
+      "a": 340,
+      "r": 768
+    },
+    {
+      "N": 38405,
+      "a": 6553,
+      "r": 1536
+    },
+    {
+      "N": 36867,
+      "a": 2825,
+      "r": 3072
+    },
+    {
+      "N": 38807,
+      "a": 298,
+      "r": 3840
+    }
+  ]
+}

@@ -4,6 +4,14 @@ from math import gcd
 import numpy as np
 
 
+IDENTITY_WORK_UNITARY_EXTENSION = "identity"
+MODULAR_BLOCKS_WORK_UNITARY_EXTENSION = "modular-blocks"
+WORK_UNITARY_EXTENSION_CHOICES = (
+    IDENTITY_WORK_UNITARY_EXTENSION,
+    MODULAR_BLOCKS_WORK_UNITARY_EXTENSION,
+)
+
+
 def register_size(N: int) -> int:
     """Number of qubits needed to store 0, ..., N-1."""
     if N < 2:
@@ -54,20 +62,61 @@ def validate_padding_phase_radians(padding_phase_radians: float) -> float:
     return padding_phase_radians
 
 
+def validate_work_unitary_extension(work_unitary_extension: str) -> str:
+    extension = str(work_unitary_extension)
+    if extension not in WORK_UNITARY_EXTENSION_CHOICES:
+        choices = ", ".join(WORK_UNITARY_EXTENSION_CHOICES)
+        raise ValueError(f"work_unitary_extension must be one of: {choices}")
+    return extension
+
+
+def modular_block_layout(
+    N: int,
+    num_work_qubits: int | None = None,
+) -> tuple[int, int]:
+    """Return the number of complete N-state blocks and residual tail size."""
+    M = work_dim(N, num_work_qubits=num_work_qubits)
+    return divmod(M, N)
+
+
+def work_unitary_phase_tail_start(
+    N: int,
+    num_work_qubits: int | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+) -> int:
+    """Return the first label receiving the stationary padding phase."""
+    extension = validate_work_unitary_extension(work_unitary_extension)
+    if extension == IDENTITY_WORK_UNITARY_EXTENSION:
+        return N
+    complete_blocks, _ = modular_block_layout(N, num_work_qubits)
+    return complete_blocks * N
+
+
 def modmul_label(
     y: int,
     a: int,
     N: int,
     num_work_qubits: int | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> int:
     """
-    Basis-state action:
-        |y> -> |a y mod N>   for y < N
-        |y> -> |y>           for y >= N  (unused computational states to complete unitary)
+    In identity mode, only labels below N undergo modular multiplication.
+    In modular-blocks mode, every complete N-state block receives an
+    independent copy of modular multiplication. The final incomplete tail is
+    stationary.
     """
     M = work_dim(N, num_work_qubits=num_work_qubits)
     if not (0 <= y < M):
         raise ValueError("basis label y out of range")
+
+    extension = validate_work_unitary_extension(work_unitary_extension)
+    if extension == MODULAR_BLOCKS_WORK_UNITARY_EXTENSION:
+        complete_blocks, _ = modular_block_layout(N, num_work_qubits)
+        complete_extent = complete_blocks * N
+        if y < complete_extent:
+            block, residue = divmod(y, N)
+            return (block * N) + ((a * residue) % N)
+        return y
 
     if y < N:
         return (a * y) % N
@@ -80,6 +129,7 @@ def modmul_power_label(
     power: int,
     N: int,
     num_work_qubits: int | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> int:
     """
     Basis-state action of U_a^power.
@@ -89,7 +139,13 @@ def modmul_power_label(
     if power < 0:
         raise ValueError("power must be >= 0")
     a_eff = pow(a, power, N)
-    return modmul_label(y, a_eff, N, num_work_qubits=num_work_qubits)
+    return modmul_label(
+        y,
+        a_eff,
+        N,
+        num_work_qubits=num_work_qubits,
+        work_unitary_extension=work_unitary_extension,
+    )
 
 
 @lru_cache(maxsize=128)
@@ -97,6 +153,7 @@ def modmul_permutation(
     a: int,
     N: int,
     num_work_qubits: int | None = None,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> np.ndarray:
     """
     Return the permutation array implementing U_a on work-register labels.
@@ -105,10 +162,19 @@ def modmul_permutation(
     """
     validate_multiplier(a, N)
     M = work_dim(N, num_work_qubits=num_work_qubits)
+    extension = validate_work_unitary_extension(work_unitary_extension)
 
     perm = np.arange(M, dtype=np.int64)
-    active = perm < N
-    perm[active] = (a * perm[active]) % N
+    if extension == MODULAR_BLOCKS_WORK_UNITARY_EXTENSION:
+        complete_blocks, _ = modular_block_layout(N, num_work_qubits)
+        complete_extent = complete_blocks * N
+        active = perm < complete_extent
+        block_starts = (perm[active] // N) * N
+        residues = perm[active] - block_starts
+        perm[active] = block_starts + ((a * residues) % N)
+    else:
+        active = perm < N
+        perm[active] = (a * perm[active]) % N
     perm.setflags(write=False)
     return perm
 
@@ -119,6 +185,7 @@ def apply_modmul_state(
     N: int,
     num_work_qubits: int | None = None,
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> np.ndarray:
     """
     Apply U_a to a work-register state vector psi.
@@ -126,11 +193,18 @@ def apply_modmul_state(
     psi has shape (M,), where M = 2^L and L is either ceil(log2 N) or the
     supplied padded work-register size.
 
-    For y < N, U_a performs modular multiplication. For y >= N, it applies
-    exp(i * padding_phase_radians) without changing the basis label. The
-    default phase zero recovers the conventional identity extension.
+    Identity mode applies modular multiplication below N and the padding phase
+    above N. Modular-blocks mode applies a copy of modular multiplication to
+    every complete N-state block and applies the padding phase only to the
+    final incomplete tail.
     """
-    perm = modmul_permutation(a, N, num_work_qubits=num_work_qubits)
+    extension = validate_work_unitary_extension(work_unitary_extension)
+    perm = modmul_permutation(
+        a,
+        N,
+        num_work_qubits=num_work_qubits,
+        work_unitary_extension=extension,
+    )
     M = perm.shape[0]
 
     psi = np.asarray(psi, dtype=complex)
@@ -142,8 +216,15 @@ def apply_modmul_state(
 
     out = np.empty_like(psi)
     out[perm] = psi
-    if padding_phase_radians != 0.0 and N < M:
-        out[N:] *= np.exp(1j * np.remainder(padding_phase_radians, 2.0 * np.pi))
+    phase_tail_start = work_unitary_phase_tail_start(
+        N,
+        num_work_qubits=num_work_qubits,
+        work_unitary_extension=extension,
+    )
+    if padding_phase_radians != 0.0 and phase_tail_start < M:
+        out[phase_tail_start:] *= np.exp(
+            1j * np.remainder(padding_phase_radians, 2.0 * np.pi)
+        )
     return out
 
 
@@ -154,6 +235,7 @@ def apply_modmul_power_state(
     N: int,
     num_work_qubits: int | None = None,
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
 ) -> np.ndarray:
     """
     Apply U_a^power to a work-register state vector psi.
@@ -173,4 +255,5 @@ def apply_modmul_power_state(
         N,
         num_work_qubits=num_work_qubits,
         padding_phase_radians=power * padding_phase_radians,
+        work_unitary_extension=work_unitary_extension,
     )

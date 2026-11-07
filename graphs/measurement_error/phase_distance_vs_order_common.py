@@ -66,9 +66,11 @@ from shor_common.shor_utils import make_basis_state, make_controlled_power_facto
 from shor_standard.analytic_sampling import (
     QPEWindowMassDiagnostics,
     sample_standard_phase_bits_from_order,
+    sample_standard_phase_bits_from_order_eigenphase,
 )
 from shor_standard.backends import (
     ANALYTIC_STANDARD_BACKEND,
+    EIGENPHASE_STANDARD_BACKEND,
     STANDARD_BACKEND_CHOICES,
     STATEVECTOR_STANDARD_BACKEND,
 )
@@ -470,7 +472,7 @@ def run_standard_phase_distance_trial(
             measurement_bitflip_mask=[False] * num_phase_bits,
             measurement_rng=np.random.default_rng(measurement_seed),
         )
-    else:
+    elif standard_backend == ANALYTIC_STANDARD_BACKEND:
         clean_bits, clean_phase_estimate, _, _ = sample_standard_phase_bits_from_order(
             order=instance.true_order,
             num_control_qubits=num_phase_bits,
@@ -478,6 +480,17 @@ def run_standard_phase_distance_trial(
             window=analytic_window,
             measurement_bitflip_mask=[False] * num_phase_bits,
         )
+    elif standard_backend == EIGENPHASE_STANDARD_BACKEND:
+        clean_bits, clean_phase_estimate, _, _ = (
+            sample_standard_phase_bits_from_order_eigenphase(
+                order=instance.true_order,
+                num_control_qubits=num_phase_bits,
+                rng=np.random.default_rng(measurement_seed),
+                measurement_bitflip_mask=[False] * num_phase_bits,
+            )
+        )
+    else:  # pragma: no cover - choices are validated above
+        raise ValueError("unknown standard backend")
 
     noisy_bits = [
         apply_measurement_bitflip(bit, should_flip=should_flip)
@@ -995,7 +1008,7 @@ def main(metric: str) -> None:
     analytic_window_diagnostics = None
     if (
         STANDARD_ALGORITHM in algorithms
-        and args.standard_backend != STATEVECTOR_STANDARD_BACKEND
+        and args.standard_backend == ANALYTIC_STANDARD_BACKEND
     ):
         analytic_window_diagnostics = analytic_window_mass_diagnostics_for_instances(
             instances=instances,
@@ -1092,7 +1105,7 @@ def main(metric: str) -> None:
     print(f"Metric: {metric_display_label(metric, normalized)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
             print(
                 "Analytic window captured mass: "

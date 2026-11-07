@@ -56,9 +56,14 @@ from shor_standard.analytic_sampling import (
     multiplicative_order,
     qpe_window_mass_diagnostics,
     sample_standard_phase_bits_from_order,
+    sample_standard_phase_bits_from_order_eigenphase,
     validate_analytic_error_config,
 )
-from shor_standard.backends import STANDARD_BACKEND_CHOICES, STATEVECTOR_STANDARD_BACKEND
+from shor_standard.backends import (
+    ANALYTIC_STANDARD_BACKEND,
+    STANDARD_BACKEND_CHOICES,
+    STATEVECTOR_STANDARD_BACKEND,
+)
 from shor_standard.shor import shor_order_finding_attempt as standard_order_attempt
 
 
@@ -714,12 +719,22 @@ def simulate_order_recovery_for_instance(
                     error_config=analytic_error_config,
                     rng=rng,
                 )
-                bits, _, _, _ = sample_standard_phase_bits_from_order(
+                sample_phase_bits = (
+                    sample_standard_phase_bits_from_order
+                    if standard_backend == ANALYTIC_STANDARD_BACKEND
+                    else sample_standard_phase_bits_from_order_eigenphase
+                )
+                sampling_kwargs = (
+                    {"window": analytic_window}
+                    if standard_backend == ANALYTIC_STANDARD_BACKEND
+                    else {}
+                )
+                bits, _, _, _ = sample_phase_bits(
                     order=instance.true_order,
                     num_control_qubits=num_phase_bits,
                     rng=rng,
-                    window=analytic_window,
                     measurement_bitflip_mask=measurement_bitflip_mask,
+                    **sampling_kwargs,
                 )
                 recovered_order = recover_order_with_mode(
                     bits,
@@ -1403,7 +1418,7 @@ def main() -> None:
     analytic_window_diagnostics = None
     if (
         STANDARD_ALGORITHM in algorithms
-        and args.standard_backend != STATEVECTOR_STANDARD_BACKEND
+        and args.standard_backend == ANALYTIC_STANDARD_BACKEND
     ):
         analytic_window_diagnostics = analytic_window_mass_diagnostics_for_instances(
             instances=instances,
@@ -1500,7 +1515,7 @@ def main() -> None:
     print(f"Algorithm: {algorithms_display_label(algorithms)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
             print(
                 "Analytic window captured mass: "

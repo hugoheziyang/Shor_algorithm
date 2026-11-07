@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# ruff: noqa: E402
+
 import argparse
 import math
 import os
@@ -12,9 +14,9 @@ MPLCONFIGDIR.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("MPLCONFIGDIR", str(MPLCONFIGDIR))
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
 import numpy as np
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 
@@ -24,6 +26,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 
+from graphs.measurement_error.kitaev_eigenphase_sampling import (
+    KITAEV_BACKEND_CHOICES,
+    KITAEV_STATEVECTOR_BACKEND,
+    sample_kitaev_phase_bits_from_order,
+    validate_kitaev_backend,
+)
 from graphs.measurement_error.phase_distance_vs_order_common import (
     DEFAULT_INSTANCES_FILE,
     DEFAULT_NUM_PHASE_BITS,
@@ -34,6 +42,12 @@ from graphs.measurement_error.phase_distance_vs_order_common import (
     order_resolution_bits,
     single_measurement_bitflip_bit_numbers,
     validate_measurement_error_probability,
+)
+from graphs.measurement_error.plot_cf_bound_order_recovery_vs_order import (
+    within_cf_sufficient_bound,
+)
+from graphs.measurement_error.plot_nearest_peak_decimal_distance_vs_order import (
+    minimum_single_bit_flip_nearest_peak_distance,
 )
 from graphs.measurement_error.plot_noisy_cf_complement_fill import (
     measurement_error_model_display_label,
@@ -68,7 +82,6 @@ from shor_standard.analytic_sampling import QPEWindowMassDiagnostics
 from shor_standard.backends import (
     ANALYTIC_STANDARD_BACKEND,
     STANDARD_BACKEND_CHOICES,
-    STATEVECTOR_STANDARD_BACKEND,
 )
 
 
@@ -77,7 +90,9 @@ TWO_MP_REFERENCE_CURVE = "2mp"
 REFERENCE_CURVE_CHOICES = (MP_REFERENCE_CURVE, TWO_MP_REFERENCE_CURVE)
 
 
-def normalize_reference_curves(reference_curves: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+def normalize_reference_curves(
+    reference_curves: list[str] | tuple[str, ...] | None,
+) -> tuple[str, ...]:
     """
     Validate and de-duplicate probability reference curves in display order.
     """
@@ -112,6 +127,69 @@ def single_bitflip_bits_for_instance(
     )
 
 
+def simulate_noisy_cf_membership_with_kitaev_backend(
+    instance: OrderRecoveryInstance,
+    algorithm: str,
+    num_phase_bits: int,
+    measurement_error_probability: float,
+    trials: int,
+    rng: np.random.Generator,
+    kitaev_backend: str = KITAEV_STATEVECTOR_BACKEND,
+    standard_backend: str = ANALYTIC_STANDARD_BACKEND,
+    analytic_window: int = 100,
+    classical_error_correction: bool = False,
+    single_measurement_bitflip_bits: tuple[int, ...] | None = None,
+) -> NoisyCFMembershipResult:
+    """Simulate one membership series using the selected Kitaev backend."""
+    kitaev_backend = validate_kitaev_backend(kitaev_backend)
+    if algorithm != KITAEV_ALGORITHM or kitaev_backend == KITAEV_STATEVECTOR_BACKEND:
+        return simulate_noisy_cf_membership(
+            instance=instance,
+            algorithm=algorithm,
+            num_phase_bits=num_phase_bits,
+            measurement_error_probability=measurement_error_probability,
+            trials=trials,
+            rng=rng,
+            standard_backend=standard_backend,
+            analytic_window=analytic_window,
+            classical_error_correction=classical_error_correction,
+            single_measurement_bitflip_bits=single_measurement_bitflip_bits,
+        )
+
+    if trials < 1:
+        raise ValueError("trials must be >= 1")
+    if num_phase_bits < 1:
+        raise ValueError("num_phase_bits must be >= 1")
+
+    inside_trials = 0
+    for _ in range(trials):
+        bits = sample_kitaev_phase_bits_from_order(
+            order=instance.true_order,
+            num_phase_bits=num_phase_bits,
+            measurement_error_probability=measurement_error_probability,
+            rng=rng,
+            single_measurement_bitflip_bits=single_measurement_bitflip_bits,
+        )
+        if classical_error_correction:
+            _, _, bits = minimum_single_bit_flip_nearest_peak_distance(
+                bits,
+                true_order=instance.true_order,
+            )
+        if within_cf_sufficient_bound(bits, true_order=instance.true_order):
+            inside_trials += 1
+
+    return NoisyCFMembershipResult(
+        instance=instance,
+        algorithm=algorithm,
+        measurement_error_probability=measurement_error_probability,
+        trials=trials,
+        num_phase_bits=num_phase_bits,
+        inside_trials=inside_trials,
+        standard_backend=standard_backend,
+        classical_error_correction=classical_error_correction,
+    )
+
+
 def simulate_noisy_cf_membership_vs_order(
     instances: list[OrderRecoveryInstance],
     algorithms: list[str],
@@ -119,6 +197,7 @@ def simulate_noisy_cf_membership_vs_order(
     measurement_error_probability: float,
     trials_per_instance: int,
     rng: np.random.Generator,
+    kitaev_backend: str = KITAEV_STATEVECTOR_BACKEND,
     standard_backend: str = ANALYTIC_STANDARD_BACKEND,
     analytic_window: int = 100,
     include_classical_error_correction: bool = False,
@@ -134,6 +213,7 @@ def simulate_noisy_cf_membership_vs_order(
         raise ValueError("num_phase_bits must be >= 1")
     if analytic_window < 0:
         raise ValueError("analytic_window must be >= 0")
+    kitaev_backend = validate_kitaev_backend(kitaev_backend)
     single_measurement_bitflip_ranges = normalize_single_measurement_bitflip_ranges(
         single_measurement_bitflip_range
     )
@@ -146,15 +226,16 @@ def simulate_noisy_cf_membership_vs_order(
                 num_phase_bits=num_phase_bits,
                 single_measurement_bitflip_range=single_measurement_bitflip_ranges,
             )
-            instance_seed = int(rng.integers(0, 2 ** 63 - 1))
+            instance_seed = int(rng.integers(0, 2**63 - 1))
             results.append(
-                simulate_noisy_cf_membership(
+                simulate_noisy_cf_membership_with_kitaev_backend(
                     instance=instance,
                     algorithm=algorithm,
                     num_phase_bits=num_phase_bits,
                     measurement_error_probability=measurement_error_probability,
                     trials=trials_per_instance,
                     rng=np.random.default_rng(instance_seed),
+                    kitaev_backend=kitaev_backend,
                     standard_backend=standard_backend,
                     analytic_window=analytic_window,
                     single_measurement_bitflip_bits=bit_numbers,
@@ -162,13 +243,14 @@ def simulate_noisy_cf_membership_vs_order(
             )
             if include_classical_error_correction:
                 results.append(
-                    simulate_noisy_cf_membership(
+                    simulate_noisy_cf_membership_with_kitaev_backend(
                         instance=instance,
                         algorithm=algorithm,
                         num_phase_bits=num_phase_bits,
                         measurement_error_probability=measurement_error_probability,
                         trials=trials_per_instance,
                         rng=np.random.default_rng(instance_seed),
+                        kitaev_backend=kitaev_backend,
                         standard_backend=standard_backend,
                         analytic_window=analytic_window,
                         classical_error_correction=True,
@@ -198,8 +280,7 @@ def bit_numbers_display_label(bit_numbers: tuple[int, ...] | None) -> str:
     runs.append((start, previous))
 
     return ",".join(
-        str(start) if start == end else f"{start}..{end}"
-        for start, end in runs
+        str(start) if start == end else f"{start}..{end}" for start, end in runs
     )
 
 
@@ -213,11 +294,13 @@ def output_filename_segment(
     single_measurement_bitflip_range: SingleBitflipRangeSpec = None,
     reference_curves: list[str] | tuple[str, ...] | None = None,
     include_safe_tail_propagation_reference: bool = False,
+    kitaev_backend: str = KITAEV_STATEVECTOR_BACKEND,
 ) -> str:
     """
     Return the filename segment for a Pr(S^c) vs order plot.
     """
     algorithms = normalize_algorithms(algorithms)
+    kitaev_backend = validate_kitaev_backend(kitaev_backend)
     error_token = measurement_error_model_filename_segment(
         measurement_error_probability,
         single_measurement_bitflip_range=single_measurement_bitflip_range,
@@ -226,16 +309,25 @@ def output_filename_segment(
     reference_token = (
         ""
         if not reference_curves
-        else "_refs_" + "_".join(curve.replace("2", "two_") for curve in reference_curves)
+        else "_refs_"
+        + "_".join(curve.replace("2", "two_") for curve in reference_curves)
     )
     propagation_token = (
-        "_safe_tail_prop_ref"
-        if include_safe_tail_propagation_reference
+        "_safe_tail_prop_ref" if include_safe_tail_propagation_reference else ""
+    )
+    kitaev_backend_token = (
+        f"kitaev_{kitaev_backend}_"
+        if (
+            KITAEV_ALGORITHM in algorithms
+            and kitaev_backend != KITAEV_STATEVECTOR_BACKEND
+        )
         else ""
     )
+
     return (
         f"{algorithm_filename_prefix(algorithms)}"
         f"{standard_backend_filename_segment(algorithms, standard_backend)}"
+        f"{kitaev_backend_token}"
         f"{instances_file_filename_segment(instances_file)}"
         f"{error_token}_t{num_phase_bits}"
         f"{'_classical_ec' if include_classical_error_correction else ''}"
@@ -365,12 +457,14 @@ def plot_noisy_cf_membership_vs_order(
     include_safe_tail_propagation_reference: bool = False,
     safe_tail_reference_results: list[NoisyCFMembershipResult] | None = None,
     log_x: bool = False,
+    kitaev_backend: str = KITAEV_STATEVECTOR_BACKEND,
 ) -> None:
     """
     Plot Pr(S^c) versus true order r.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     algorithms = normalize_algorithms(algorithms)
+    kitaev_backend = validate_kitaev_backend(kitaev_backend)
     if not results:
         raise ValueError("results must be nonempty")
     reference_curves = normalize_reference_curves(reference_curves)
@@ -379,7 +473,9 @@ def plot_noisy_cf_membership_vs_order(
     )
     if include_safe_tail_propagation_reference:
         if not reference_curves:
-            raise ValueError("safe-tail propagation references require reference curves")
+            raise ValueError(
+                "safe-tail propagation references require reference curves"
+            )
         if (
             safe_tail_reference_results is None
             and single_measurement_bitflip_ranges != (SINGLE_BITFLIP_SAFE_TAIL_RANGE,)
@@ -443,10 +539,7 @@ def plot_noisy_cf_membership_vs_order(
         line_handles.append(line)
 
     instances = sorted(
-        {
-            result.instance
-            for result in results
-        },
+        {result.instance for result in results},
         key=lambda instance: instance.true_order,
     )
     reference_handles = []
@@ -531,9 +624,13 @@ def plot_noisy_cf_membership_vs_order(
     ax.yaxis.set_major_formatter(FormatStrFormatter("%.3f"))
     ax.set_xlabel("True multiplicative order r")
     ax.set_ylabel("Pr(tilde b in S^c)")
+    kitaev_backend_label = (
+        f", Kitaev backend = {kitaev_backend}" if KITAEV_ALGORITHM in algorithms else ""
+    )
     ax.set_title(
         "Noisy CF-Complement Membership vs True Order\n"
-        f"{algorithms_display_label(algorithms)}, {error_label}, t = {num_phase_bits}"
+        f"{algorithms_display_label(algorithms)}, {error_label}, "
+        f"t = {num_phase_bits}{kitaev_backend_label}"
     )
     ax.grid(True, alpha=0.25)
 
@@ -541,9 +638,7 @@ def plot_noisy_cf_membership_vs_order(
     add_combined_figure_legend(
         fig=fig,
         algorithm_handles=(
-            line_handles
-            + reference_handles
-            + propagation_reference_handles
+            line_handles + reference_handles + propagation_reference_handles
         ),
         measurement_handles=[],
         trials_per_instance=trials_per_instance,
@@ -569,12 +664,14 @@ def write_data_summary(
     single_measurement_bitflip_range: SingleBitflipRangeSpec = None,
     reference_curves: list[str] | tuple[str, ...] | None = None,
     include_safe_tail_propagation_reference: bool = False,
+    kitaev_backend: str = KITAEV_STATEVECTOR_BACKEND,
     safe_tail_reference_results: list[NoisyCFMembershipResult] | None = None,
 ) -> None:
     """
     Write metadata and per-order Pr(S^c) data.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    kitaev_backend = validate_kitaev_backend(kitaev_backend)
     algorithms = normalize_algorithms(algorithms)
     if not results:
         raise ValueError("results must be nonempty")
@@ -584,7 +681,9 @@ def write_data_summary(
             single_measurement_bitflip_range
         )
         if not reference_curves:
-            raise ValueError("safe-tail propagation references require reference curves")
+            raise ValueError(
+                "safe-tail propagation references require reference curves"
+            )
         if (
             safe_tail_reference_results is None
             and single_measurement_bitflip_ranges != (SINGLE_BITFLIP_SAFE_TAIL_RANGE,)
@@ -617,10 +716,11 @@ def write_data_summary(
         "Noisy CF-Complement Membership vs Order Summary",
         f"Algorithm = {algorithms_display_label(algorithms)}",
         *(
-            [f"Standard backend = {standard_backends[0]}"]
-            if standard_backends
+            [f"Kitaev backend = {kitaev_backend}"]
+            if KITAEV_ALGORITHM in algorithms
             else []
         ),
+        *([f"Standard backend = {standard_backends[0]}"] if standard_backends else []),
         f"Instances file = {instances_file}",
         f"Fixed phase-estimation bits = {num_phase_bits}",
         f"Measurement error model = {error_label}",
@@ -632,11 +732,7 @@ def write_data_summary(
         f"Seed = {seed_label}",
         "",
         *analytic_window_diagnostics_summary_lines(analytic_window_diagnostics),
-        *(
-            [""]
-            if analytic_window_diagnostics
-            else []
-        ),
+        *([""] if analytic_window_diagnostics else []),
         "Definitions:",
         "  S = {tilde b : d(tilde b, s'/r) <= 1/(2r^2), with s'/r nearest to tilde b}",
         "  Pr(S^c) = empirical probability of landing outside S.",
@@ -679,17 +775,15 @@ def write_data_summary(
 
     rho_results = safe_tail_reference_results
     if include_safe_tail_propagation_reference and rho_results is not None:
-        lines.extend([
-            "",
-            "Auxiliary safe-tail rho data:",
-            "  algorithm | series | true r | rho_tail | S^c count | S count | trials",
-        ])
-        for result in sorted(
+        lines.extend(
             [
-                result
-                for result in rho_results
-                if result.algorithm == KITAEV_ALGORITHM
-            ],
+                "",
+                "Auxiliary safe-tail rho data:",
+                "  algorithm | series | true r | rho_tail | S^c count | S count | trials",
+            ]
+        )
+        for result in sorted(
+            [result for result in rho_results if result.algorithm == KITAEV_ALGORITHM],
             key=lambda item: (
                 item.algorithm,
                 item.classical_error_correction,
@@ -786,6 +880,16 @@ def build_argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--kitaev-backend",
+        choices=KITAEV_BACKEND_CHOICES,
+        default=KITAEV_STATEVECTOR_BACKEND,
+        help=(
+            "Backend used for Kitaev curves. The eigenphase backend preserves "
+            "adaptive measurement-bit-flip propagation without evolving the "
+            "work register."
+        ),
+    )
+    parser.add_argument(
         "--standard-backend",
         choices=STANDARD_BACKEND_CHOICES,
         default=ANALYTIC_STANDARD_BACKEND,
@@ -871,7 +975,7 @@ def main() -> None:
     analytic_window_diagnostics = None
     if (
         STANDARD_ALGORITHM in algorithms
-        and args.standard_backend != STATEVECTOR_STANDARD_BACKEND
+        and args.standard_backend == ANALYTIC_STANDARD_BACKEND
     ):
         analytic_window_diagnostics = analytic_window_mass_diagnostics_for_instances(
             instances=instances,
@@ -886,6 +990,7 @@ def main() -> None:
         measurement_error_probability=p,
         trials_per_instance=args.trials_per_instance,
         rng=np.random.default_rng(args.seed),
+        kitaev_backend=args.kitaev_backend,
         standard_backend=args.standard_backend,
         analytic_window=args.analytic_window,
         include_classical_error_correction=args.classical_error_correction,
@@ -896,7 +1001,7 @@ def main() -> None:
         safe_tail_seed = (
             None
             if args.seed is None
-            else int(np.random.default_rng(args.seed).integers(0, 2 ** 63 - 1))
+            else int(np.random.default_rng(args.seed).integers(0, 2**63 - 1))
         )
         safe_tail_reference_results = simulate_noisy_cf_membership_vs_order(
             instances=instances,
@@ -905,6 +1010,7 @@ def main() -> None:
             measurement_error_probability=p,
             trials_per_instance=args.trials_per_instance,
             rng=np.random.default_rng(safe_tail_seed),
+            kitaev_backend=args.kitaev_backend,
             standard_backend=args.standard_backend,
             analytic_window=args.analytic_window,
             include_classical_error_correction=args.classical_error_correction,
@@ -916,6 +1022,7 @@ def main() -> None:
         standard_backend=args.standard_backend,
         instances_file=args.instances_file,
         num_phase_bits=args.bits,
+        kitaev_backend=args.kitaev_backend,
         measurement_error_probability=p,
         include_classical_error_correction=args.classical_error_correction,
         single_measurement_bitflip_range=single_bitflip_ranges,
@@ -941,6 +1048,7 @@ def main() -> None:
         output_path=figure_output_path,
         results=results,
         algorithms=algorithms,
+        kitaev_backend=args.kitaev_backend,
         num_phase_bits=args.bits,
         measurement_error_probability=p,
         trials_per_instance=args.trials_per_instance,
@@ -961,6 +1069,7 @@ def main() -> None:
         measurement_error_probability=p,
         trials_per_instance=args.trials_per_instance,
         seed=args.seed,
+        kitaev_backend=args.kitaev_backend,
         analytic_window_diagnostics=analytic_window_diagnostics,
         single_measurement_bitflip_range=single_bitflip_ranges,
         reference_curves=reference_curves,
@@ -980,13 +1089,15 @@ def main() -> None:
     print(f"Algorithm: {algorithms_display_label(algorithms)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
             print(
                 "Analytic window captured mass: "
                 f"{analytic_window_diagnostics_console_label(analytic_window_diagnostics)}"
             )
     print(f"Instances file: {args.instances_file}")
+    if KITAEV_ALGORITHM in algorithms:
+        print(f"Kitaev backend: {args.kitaev_backend}")
     print(f"Instances used: {len(instances)}")
     print(f"Fixed phase-estimation bits: {args.bits}")
     print(f"Measurement error model: {error_label}")

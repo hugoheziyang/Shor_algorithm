@@ -35,7 +35,11 @@ from error_correction.classical_error_correction import (
 )
 from graphs.statevector_precision import warn_if_statevector_phase_bits_below_default
 from shor_common.shor_utils import default_num_phase_bits
-from shor_standard.backends import STANDARD_BACKEND_CHOICES, STATEVECTOR_STANDARD_BACKEND
+from shor_standard.backends import (
+    ANALYTIC_STANDARD_BACKEND,
+    STANDARD_BACKEND_CHOICES,
+    STATEVECTOR_STANDARD_BACKEND,
+)
 
 
 MAX_CURVES = 5
@@ -573,7 +577,7 @@ def write_data_summary(
             for sweep in sweeps
             if (
                 sweep.algorithm == STANDARD_ALGORITHM
-                and sweep.standard_backend != STATEVECTOR_STANDARD_BACKEND
+                and sweep.standard_backend == ANALYTIC_STANDARD_BACKEND
             )
         }
     )
@@ -1175,7 +1179,7 @@ def main() -> None:
     print(f"Algorithm: {algorithms_display_label(algorithms)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
     print(instance_display_label(instances))
     bit_counts = sorted({sweep.num_phase_bits for sweep in sweeps})

@@ -56,7 +56,7 @@ def qpe_outcome_probability(
     if num_control_qubits < 1:
         raise ValueError("num_control_qubits must be >= 1")
 
-    Q = 2 ** num_control_qubits
+    Q = 2**num_control_qubits
     y = int(y) % Q
     delta = (eigenphase_numerator / order) - (y / Q)
     delta -= round(delta)
@@ -90,7 +90,7 @@ def qpe_window_candidates(
     if num_control_qubits < 1:
         raise ValueError("num_control_qubits must be >= 1")
 
-    Q = 2 ** num_control_qubits
+    Q = 2**num_control_qubits
     center = (Q * eigenphase_numerator) / order
     nearest = int(math.floor(center + 0.5))
 
@@ -245,6 +245,94 @@ def sample_qpe_outcome_from_order(
     return y, eigenphase_numerator
 
 
+def sample_qpe_bits_for_eigenphase_sequential(
+    eigenphase_numerator: int,
+    order: int,
+    num_control_qubits: int,
+    rng=None,
+) -> list[int]:
+    """Sample the exact ideal-QPE bits for one eigenphase in O(t) time.
+
+    The inverse QFT is sampled one qubit at a time, from the least significant
+    phase bit to the most significant phase bit.  Previously sampled *clean*
+    bits determine the semiclassical feedback fraction.  Consequently this
+    has the full ideal standard-QPE distribution without enumerating a window
+    of integer outcomes or evolving a work register.
+    """
+    if order < 1:
+        raise ValueError("order must be >= 1")
+    if not 0 <= eigenphase_numerator < order:
+        raise ValueError("eigenphase_numerator must satisfy 0 <= s < order")
+    if num_control_qubits < 1:
+        raise ValueError("num_control_qubits must be >= 1")
+    if rng is None:
+        rng = np.random.default_rng()
+
+    modular_powers = [1 % order]
+    for _ in range(1, num_control_qubits):
+        modular_powers.append((2 * modular_powers[-1]) % order)
+
+    bits = [0] * num_control_qubits
+    feedback_fraction = 0.0
+    for j in range(num_control_qubits, 0, -1):
+        modular_power = modular_powers[j - 1]
+        powered_phase_fraction = (
+            modular_power * eigenphase_numerator % order
+        ) / order
+        effective_phase_fraction = powered_phase_fraction - feedback_fraction
+        probability_zero = math.cos(math.pi * effective_phase_fraction) ** 2
+        bits[j - 1] = 0 if float(rng.random()) < probability_zero else 1
+
+        # If x_j is the feedback fraction used at phase bit j, then
+        # x_(j-1) = b_j/4 + x_j/2.
+        feedback_fraction = (bits[j - 1] / 4.0) + (feedback_fraction / 2.0)
+
+    return bits
+
+
+def sample_standard_phase_bits_from_order_eigenphase(
+    order: int,
+    num_control_qubits: int,
+    rng=None,
+    measurement_bitflip_mask: list[bool] | None = None,
+) -> tuple[list[int], float, int, int]:
+    """Sample exact standard-QPE bits from a uniformly drawn eigenphase.
+
+    Measurement errors are applied only after every clean QPE bit has been
+    sampled.  They therefore cannot enter the inverse-QFT feedback, matching
+    a standard QPE circuit whose control register is measured at the end.
+
+    Returns ``(bits, phase_estimate, clean_y, s)``.
+    """
+    if order < 1:
+        raise ValueError("order must be >= 1")
+    if num_control_qubits < 1:
+        raise ValueError("num_control_qubits must be >= 1")
+    if rng is None:
+        rng = np.random.default_rng()
+
+    if measurement_bitflip_mask is None:
+        measurement_bitflip_mask = [False] * num_control_qubits
+    elif len(measurement_bitflip_mask) != num_control_qubits:
+        raise ValueError("measurement_bitflip_mask must have length num_control_qubits")
+
+    eigenphase_numerator = int(rng.integers(0, order))
+    raw_bits = sample_qpe_bits_for_eigenphase_sequential(
+        eigenphase_numerator=eigenphase_numerator,
+        order=order,
+        num_control_qubits=num_control_qubits,
+        rng=rng,
+    )
+    clean_y = 0
+    for bit in raw_bits:
+        clean_y = (2 * clean_y) + bit
+    bits = [
+        apply_measurement_bitflip(bit, should_flip=bool(should_flip))
+        for bit, should_flip in zip(raw_bits, measurement_bitflip_mask)
+    ]
+    return bits, bits_to_phase_estimate(bits), clean_y, eigenphase_numerator
+
+
 def sample_standard_phase_bits_from_order(
     order: int,
     num_control_qubits: int,
@@ -265,9 +353,7 @@ def sample_standard_phase_bits_from_order(
     if measurement_bitflip_mask is None:
         measurement_bitflip_mask = [False] * num_control_qubits
     elif len(measurement_bitflip_mask) != num_control_qubits:
-        raise ValueError(
-            "measurement_bitflip_mask must have length num_control_qubits"
-        )
+        raise ValueError("measurement_bitflip_mask must have length num_control_qubits")
 
     y, eigenphase_numerator = sample_qpe_outcome_from_order(
         order=order,
@@ -288,9 +374,24 @@ def validate_analytic_error_config(error_config):
     Require an error model supported by analytic standard-QPE sampling.
     """
     error_config = validate_error_config(error_config)
+    if error_config.control_errors:
+        raise ValueError("control-qubit faults require the standard statevector backend")
     if (
         error_config.controlled_unitary_depolarizing_probability is not None
-        or error_config.controlled_unitary_per_qubit_depolarizing_probability is not None
+        or error_config.controlled_unitary_per_qubit_depolarizing_probability
+        is not None
+        or (
+            error_config.inverse_qft_coherent_overrotation is not None
+            and error_config.inverse_qft_coherent_overrotation != 0.0
+        )
+        or (
+            error_config.inverse_qft_single_qubit_angle_error_stddev is not None
+            and error_config.inverse_qft_single_qubit_angle_error_stddev != 0.0
+        )
+        or (
+            error_config.inverse_qft_two_qubit_angle_error_stddev is not None
+            and error_config.inverse_qft_two_qubit_angle_error_stddev != 0.0
+        )
     ):
         raise ValueError(
             "analytic standard backend supports measurement bit-flip errors only"

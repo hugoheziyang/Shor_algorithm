@@ -64,7 +64,6 @@ from shor_standard.analytic_sampling import QPEWindowMassDiagnostics
 from shor_standard.backends import (
     ANALYTIC_STANDARD_BACKEND,
     STANDARD_BACKEND_CHOICES,
-    STATEVECTOR_STANDARD_BACKEND,
 )
 
 
@@ -738,7 +737,7 @@ def main() -> None:
     analytic_window_diagnostics = None
     if (
         STANDARD_ALGORITHM in algorithms
-        and args.standard_backend != STATEVECTOR_STANDARD_BACKEND
+        and args.standard_backend == ANALYTIC_STANDARD_BACKEND
     ):
         analytic_window_diagnostics = analytic_window_mass_diagnostics_for_instances(
             instances=instances,
@@ -832,7 +831,7 @@ def main() -> None:
     print(f"Algorithm: {algorithms_display_label(algorithms)}")
     if STANDARD_ALGORITHM in algorithms:
         print(f"Standard backend: {args.standard_backend}")
-        if args.standard_backend != STATEVECTOR_STANDARD_BACKEND:
+        if args.standard_backend == ANALYTIC_STANDARD_BACKEND:
             print(f"Analytic window: {args.analytic_window}")
             print(
                 "Analytic window captured mass: "

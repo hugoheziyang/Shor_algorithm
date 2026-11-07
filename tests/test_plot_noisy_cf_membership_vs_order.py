@@ -1,6 +1,10 @@
 import numpy as np
 import pytest
 
+from graphs.measurement_error.kitaev_eigenphase_sampling import (
+    KITAEV_EIGENPHASE_BACKEND,
+    KITAEV_STATEVECTOR_BACKEND,
+)
 from graphs.measurement_error.plot_nearest_peak_decimal_distance_vs_error_probability import (
     build_fixed_instance,
 )
@@ -17,7 +21,9 @@ from graphs.measurement_error.plot_noisy_cf_membership_vs_order import (
     simulate_noisy_cf_membership_vs_order,
     single_bitflip_bits_for_instance,
 )
-from graphs.measurement_error.plot_noisy_cf_membership_bar import NoisyCFMembershipResult
+from graphs.measurement_error.plot_noisy_cf_membership_bar import (
+    NoisyCFMembershipResult,
+)
 from graphs.measurement_error.plot_order_recovery_success_vs_order import (
     KITAEV_ALGORITHM,
     STANDARD_ALGORITHM,
@@ -37,19 +43,21 @@ def test_single_bitflip_bits_for_instance_uses_safe_tail_range():
 
 def test_argument_parser_accepts_membership_vs_order_options():
     parser = build_argument_parser()
-    args = parser.parse_args([
-        "--algorithm",
-        "kitaev",
-        "standard",
-        "--single-measurement-bitflip-range",
-        "safe-tail",
-        "--classical-error-correction",
-        "--reference-curves",
-        "mp",
-        "2mp",
-        "--include-safe-tail-propagation-reference",
-        "--log-x",
-    ])
+    args = parser.parse_args(
+        [
+            "--algorithm",
+            "kitaev",
+            "standard",
+            "--single-measurement-bitflip-range",
+            "safe-tail",
+            "--classical-error-correction",
+            "--reference-curves",
+            "mp",
+            "2mp",
+            "--include-safe-tail-propagation-reference",
+            "--log-x",
+        ]
+    )
 
     assert args.algorithm == [KITAEV_ALGORITHM, STANDARD_ALGORITHM]
     assert args.single_measurement_bitflip_range == ["safe-tail"]
@@ -57,15 +65,26 @@ def test_argument_parser_accepts_membership_vs_order_options():
     assert args.include_safe_tail_propagation_reference
     assert args.classical_error_correction
     assert args.log_x
+    assert args.kitaev_backend == KITAEV_STATEVECTOR_BACKEND
+
+
+def test_argument_parser_accepts_eigenphase_kitaev_backend():
+    args = build_argument_parser().parse_args(
+        ["--kitaev-backend", KITAEV_EIGENPHASE_BACKEND]
+    )
+
+    assert args.kitaev_backend == KITAEV_EIGENPHASE_BACKEND
 
 
 def test_argument_parser_accepts_multiple_bitflip_ranges():
     parser = build_argument_parser()
-    args = parser.parse_args([
-        "--single-measurement-bitflip-range",
-        "leading",
-        "dangerous",
-    ])
+    args = parser.parse_args(
+        [
+            "--single-measurement-bitflip-range",
+            "leading",
+            "dangerous",
+        ]
+    )
 
     assert args.single_measurement_bitflip_range == ["leading", "dangerous"]
 
@@ -93,6 +112,19 @@ def test_output_filename_segment_marks_combined_ranges():
         measurement_error_probability=0.1,
         single_measurement_bitflip_range=("leading", "dangerous"),
     )
+
+
+def test_output_filename_segment_marks_eigenphase_kitaev_backend():
+    segment = output_filename_segment(
+        algorithms=[KITAEV_ALGORITHM, STANDARD_ALGORITHM],
+        standard_backend=ANALYTIC_STANDARD_BACKEND,
+        instances_file=build_argument_parser().parse_args([]).instances_file,
+        num_phase_bits=29,
+        measurement_error_probability=0.1,
+        kitaev_backend=KITAEV_EIGENPHASE_BACKEND,
+    )
+
+    assert "_kitaev_eigenphase_" in segment
 
 
 def test_output_filename_segment_marks_reference_curves():
@@ -182,6 +214,25 @@ def test_simulate_membership_vs_order_runs_standard_analytic_safe_tail():
 
     assert len(results) == 1
     assert results[0].trials == 3
+
+
+def test_simulate_membership_vs_order_runs_kitaev_eigenphase_safe_tail():
+    instance = build_fixed_instance(15, 2)
+
+    results = simulate_noisy_cf_membership_vs_order(
+        instances=[instance],
+        algorithms=[KITAEV_ALGORITHM],
+        num_phase_bits=8,
+        measurement_error_probability=0.0,
+        trials_per_instance=10,
+        rng=np.random.default_rng(123),
+        kitaev_backend=KITAEV_EIGENPHASE_BACKEND,
+        single_measurement_bitflip_range="safe-tail",
+    )
+
+    assert len(results) == 1
+    assert results[0].trials == 10
+    assert 0 <= results[0].inside_trials <= 10
 
 
 def test_plot_noisy_cf_membership_vs_order_writes_file(tmp_path):

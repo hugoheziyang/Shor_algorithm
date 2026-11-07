@@ -83,7 +83,13 @@ def test_qpe_window_mass_diagnostics_identify_valid_range():
     assert diagnostics.num_control_qubits == 5
     assert diagnostics.window == 4
     assert diagnostics.num_eigenphases == 3
-    assert 0.0 < diagnostics.min_mass <= diagnostics.mean_mass <= diagnostics.max_mass <= 1.0
+    assert (
+        0.0
+        < diagnostics.min_mass
+        <= diagnostics.mean_mass
+        <= diagnostics.max_mass
+        <= 1.0
+    )
     assert 0 <= diagnostics.worst_eigenphase_numerator < 3
     assert 0 <= diagnostics.best_eigenphase_numerator < 3
 
@@ -113,7 +119,9 @@ def test_sample_standard_phase_bits_applies_explicit_mask():
     assert len(bits) == 4
     assert 0 <= y < 16
     assert 0 <= s < 4
-    assert np.isclose(phase_estimate, sum(bit / (2 ** index) for index, bit in enumerate(bits, start=1)))
+    assert np.isclose(
+        phase_estimate, sum(bit / (2**index) for index, bit in enumerate(bits, start=1))
+    )
 
 
 def test_multiplicative_order_rejects_non_coprime_base():
@@ -126,3 +134,42 @@ def test_analytic_backend_rejects_depolarizing_error_config():
         validate_analytic_error_config(
             ErrorConfig(controlled_unitary_depolarizing_probability=0.1)
         )
+
+
+def test_analytic_backend_rejects_nonzero_coherent_iqft_error():
+    with pytest.raises(ValueError, match="measurement bit-flip errors only"):
+        validate_analytic_error_config(
+            ErrorConfig(inverse_qft_coherent_overrotation=0.1)
+        )
+
+
+def test_analytic_backend_accepts_explicit_zero_coherent_iqft_error():
+    config = validate_analytic_error_config(
+        ErrorConfig(inverse_qft_coherent_overrotation=0.0)
+    )
+
+    assert config.inverse_qft_coherent_overrotation == 0.0
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "inverse_qft_single_qubit_angle_error_stddev",
+        "inverse_qft_two_qubit_angle_error_stddev",
+    ],
+)
+def test_analytic_backend_rejects_nonzero_gaussian_iqft_error(field_name):
+    with pytest.raises(ValueError, match="measurement bit-flip errors only"):
+        validate_analytic_error_config(ErrorConfig(**{field_name: 0.1}))
+
+
+def test_analytic_backend_accepts_explicit_zero_gaussian_iqft_errors():
+    config = validate_analytic_error_config(
+        ErrorConfig(
+            inverse_qft_single_qubit_angle_error_stddev=0.0,
+            inverse_qft_two_qubit_angle_error_stddev=0.0,
+        )
+    )
+
+    assert config.inverse_qft_single_qubit_angle_error_stddev == 0.0
+    assert config.inverse_qft_two_qubit_angle_error_stddev == 0.0

@@ -20,7 +20,10 @@ from shor_common.shor_utils import (
     make_controlled_power_factory,
 )
 from shor_one_qubit.gates import H, phase
-from shor_one_qubit.kitaev_pe import feedback_angle
+from shor_one_qubit.kitaev_pe import (
+    apply_inverse_qft_feedback_angle_error,
+    feedback_angle,
+)
 from shor_one_qubit.state_ops import (
     apply_control_gate,
     apply_controlled_work_operator,
@@ -102,9 +105,7 @@ def hamming_distance(left_bits, right_bits) -> int:
     if len(left) != len(right):
         raise ValueError("bit strings must have the same length")
 
-    return int(
-        sum(left_bit != right_bit for left_bit, right_bit in zip(left, right))
-    )
+    return int(sum(left_bit != right_bit for left_bit, right_bit in zip(left, right)))
 
 
 def normalized_hamming_distance(left_bits, right_bits) -> float:
@@ -228,6 +229,10 @@ def iterative_phase_estimation_for_diagnostics(
         raise ValueError("num_bits must be >= 1")
 
     error_config = validate_error_config(error_config)
+    if error_config.inverse_qft_two_qubit_angle_error_stddev not in (None, 0.0):
+        raise ValueError(
+            "Kitaev QPE does not support inverse-QFT two-qubit angle noise"
+        )
 
     if measurement_rng is None:
         measurement_rng = np.random.default_rng()
@@ -249,7 +254,18 @@ def iterative_phase_estimation_for_diagnostics(
         if j == num_bits:
             angle = 0.0
         else:
-            angle = feedback_angle(bits, j)
+            angle = feedback_angle(
+                bits,
+                j,
+                coherent_overrotation=(
+                    error_config.inverse_qft_coherent_overrotation or 0.0
+                ),
+            )
+            angle = apply_inverse_qft_feedback_angle_error(
+                angle,
+                error_config=error_config,
+                rng=error_rng,
+            )
 
         measured_bit, work_state = one_iterative_pe_diagnostic_step(
             work_state=work_state,
@@ -266,7 +282,7 @@ def iterative_phase_estimation_for_diagnostics(
             should_flip=bool(measurement_bitflip_mask[j - 1]),
         )
 
-    phase_estimate = sum(bits[j - 1] / (2 ** j) for j in range(1, num_bits + 1))
+    phase_estimate = sum(bits[j - 1] / (2**j) for j in range(1, num_bits + 1))
 
     return bits, phase_estimate, work_state
 
@@ -295,9 +311,9 @@ def run_phase_estimation_hamming_distance_trial(
         raise ValueError("num_phase_bits must be >= 1")
     effective_num_work_qubits = validate_work_register_size(N, num_work_qubits)
 
-    measurement_seed = int(rng.integers(0, 2 ** 63 - 1))
-    measurement_error_seed = int(rng.integers(0, 2 ** 63 - 1))
-    trajectory_error_seed = int(rng.integers(0, 2 ** 63 - 1))
+    measurement_seed = int(rng.integers(0, 2**63 - 1))
+    measurement_error_seed = int(rng.integers(0, 2**63 - 1))
+    trajectory_error_seed = int(rng.integers(0, 2**63 - 1))
 
     if measurement_bitflip_mask is None:
         measurement_bitflip_mask = choose_measurement_bitflip_mask(

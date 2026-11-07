@@ -3,13 +3,23 @@ import math
 import numpy as np
 
 from .classical_post import (
+    EkeraPostprocessingConfig,
     recover_order_from_bits,
+    recover_order_from_bits_ekera,
     recover_order_from_bits_one_shot,
 )
-from .modular_unitaries import apply_modmul_power_state
+from .modular_unitaries import (
+    IDENTITY_WORK_UNITARY_EXTENSION,
+    apply_modmul_power_state,
+)
+from .work_register_frames import (
+    COMPUTATIONAL_WORK_REGISTER_FRAME,
+    apply_work_register_frame,
+    validate_work_register_frame,
+)
 
 
-VALID_POSTPROCESS_MODES = ("one_shot", "rescue")
+VALID_POSTPROCESS_MODES = ("one_shot", "rescue", "ekera")
 
 
 def is_trivial_case(N: int) -> bool:
@@ -112,20 +122,45 @@ def make_controlled_power_factory(
     N: int,
     num_work_qubits: int | None = None,
     padding_phase_radians: float = 0.0,
+    work_unitary_extension: str = IDENTITY_WORK_UNITARY_EXTENSION,
+    work_register_frame: str = COMPUTATIONAL_WORK_REGISTER_FRAME,
 ):
     """
     Return a factory such that factory(power) gives a callable implementing
-    U_a^power on the work-register state.
+    U_a^power in the selected physical work-register frame.
+
+    Hadamard mode explicitly applies H^{tensor n} U_a^power H^{tensor n}.
     """
+    work_register_frame = validate_work_register_frame(work_register_frame)
+
     def factory(power: int):
         def work_op(work_state: np.ndarray) -> np.ndarray:
-            return apply_modmul_power_state(
+            if work_register_frame == COMPUTATIONAL_WORK_REGISTER_FRAME:
+                return apply_modmul_power_state(
+                    work_state,
+                    a=a,
+                    power=power,
+                    N=N,
+                    num_work_qubits=num_work_qubits,
+                    padding_phase_radians=padding_phase_radians,
+                    work_unitary_extension=work_unitary_extension,
+                )
+            computational_state = apply_work_register_frame(
                 work_state,
+                work_register_frame,
+            )
+            computational_output = apply_modmul_power_state(
+                computational_state,
                 a=a,
                 power=power,
                 N=N,
                 num_work_qubits=num_work_qubits,
                 padding_phase_radians=padding_phase_radians,
+                work_unitary_extension=work_unitary_extension,
+            )
+            return apply_work_register_frame(
+                computational_output,
+                work_register_frame,
             )
         return work_op
 
@@ -149,7 +184,7 @@ def default_max_attempts(postprocess_mode: str) -> int:
     """
     postprocess_mode = validate_postprocess_mode(postprocess_mode)
 
-    if postprocess_mode == "one_shot":
+    if postprocess_mode in ("one_shot", "ekera"):
         return 1
 
     return 10
@@ -160,6 +195,7 @@ def recover_order_with_mode(
     a: int,
     N: int,
     postprocess_mode: str,
+    ekera_config: EkeraPostprocessingConfig | None = None,
 ) -> int | None:
     """
     Recover the order using the requested classical post-processing mode.
@@ -168,5 +204,7 @@ def recover_order_with_mode(
 
     if postprocess_mode == "one_shot":
         return recover_order_from_bits_one_shot(bits, a, N)
+    if postprocess_mode == "ekera":
+        return recover_order_from_bits_ekera(bits, a, N, config=ekera_config)
 
     return recover_order_from_bits(bits, a, N)
