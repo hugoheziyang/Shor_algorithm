@@ -18,6 +18,7 @@ from graphs.control_error.number_sweep import (  # noqa: E402
     load_numbers,
     run_number_sweep,
 )
+from graphs.control_error.order_oracle import ORDER_FILTERS  # noqa: E402
 from graphs.control_error.pauli_series import (  # noqa: E402
     pauli_choices,
     pauli_token,
@@ -48,6 +49,12 @@ def build_argument_parser():
         type=int,
         default=10_000,
         help="Total paired trials per N, not per base",
+    )
+    parser.add_argument(
+        "--order-filter",
+        choices=ORDER_FILTERS,
+        default="all",
+        help="Restrict uniform base draws to non-power-of-two orders",
     )
     parser.add_argument(
         "--kitaev-model",
@@ -98,6 +105,7 @@ def config_from_args(args):
         batch_size=args.batch_size,
         zero_slope_tolerance=args.zero_slope_tolerance,
         pauli=pauli_choices(args.pauli)[0],
+        order_filter=args.order_filter,
     )
 
 
@@ -117,6 +125,8 @@ def output_paths(args, config):
         stem += f"_tol{config.zero_slope_tolerance:g}"
     if args.reference_c is not None:
         stem += f"_ref{args.reference_c:g}"
+    if config.order_filter == "non-power-of-two":
+        stem += "_orders_non_power_of_two"
     figure = args.output or DIRECTORY / "figures" / f"{stem}.png"
     data = args.data_output or DIRECTORY / "data" / f"{stem}.csv"
     bases = args.base_data_output or data.with_name(data.stem + "_bases.csv")
@@ -252,7 +262,7 @@ def main():
     except (OSError, ValueError, TypeError, OverflowError) as error:
         parser.error(str(error))
     print(
-        f"N={','.join(map(str, config.numbers))}; models={','.join(config.kitaev_models)}; Pauli={' '.join(pauli_choices(args.pauli))}; trials per N per Pauli={config.trials}; postprocess={config.postprocess_mode}",
+        f"N={','.join(map(str, config.numbers))}; models={','.join(config.kitaev_models)}; Pauli={' '.join(pauli_choices(args.pauli))}; trials per N per Pauli={config.trials}; order filter={config.order_filter}; postprocess={config.postprocess_mode}",
         flush=True,
     )
     print(

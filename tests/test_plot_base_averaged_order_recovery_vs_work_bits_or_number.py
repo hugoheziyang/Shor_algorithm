@@ -1,8 +1,13 @@
+import json
 from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
 
+from graphs.measurement_error import (
+    plot_base_averaged_order_recovery_vs_work_bits_or_number as plotting_module,
+)
 from graphs.measurement_error.plot_base_averaged_order_recovery_difference_heatmap_by_number import (
     build_number_sweep_inputs,
     simulate_number_sweep,
@@ -84,6 +89,52 @@ def test_argument_parser_accepts_both_axis_and_sampling_options():
     assert args.min_p == 0.0
     assert args.max_p == 0.2
     assert args.num_points == 5
+
+
+@pytest.mark.parametrize(
+    "config_name",
+    ["order_recovery_numbers_five_per_work_bits_example.json", "测" * 70 + ".json"],
+)
+def test_main_saves_long_default_names_with_overlay_and_axis_limits(
+    tmp_path, monkeypatch, config_name
+):
+    numbers_file = tmp_path / config_name
+    numbers_file.write_text(json.dumps({"numbers": [33, 35]}))
+    script = tmp_path / "plot_base_averaged_order_recovery_vs_work_bits_or_number.py"
+    monkeypatch.setattr(plotting_module, "__file__", str(script))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(script), "--numbers-file", str(numbers_file),
+            "--x-axis", "L", "--average-n-within-L",
+            "--maximize-over-p", "--min-p", "0", "--max-p", "0.1",
+            "--num-points", "21", "--base-mode", "random", "--trials", "2",
+            "--standard-backend", "eigenphase", "--kitaev-backend", "eigenphase",
+            "--postprocess", "ekera", "--ekera-frequency-bound", "0",
+            "--ekera-smoothness-multiplier", "1", "--show-individual-n",
+            "--difference-y-min", "-0.01", "--difference-y-max", "0.03",
+            "--seed", "123",
+        ],
+    )
+    render = plotting_module.plot_recovery_vs_work_bits_or_number
+
+    def render_after_summary(**kwargs):
+        [summary] = (tmp_path / "data").glob("*.txt")
+        assert "Per-N probability data:" in summary.read_text()
+        render(**kwargs)
+
+    monkeypatch.setattr(
+        plotting_module, "plot_recovery_vs_work_bits_or_number", render_after_summary
+    )
+    plotting_module.main()
+
+    [figure] = (tmp_path / "figures").glob("*.png")
+    [summary] = (tmp_path / "data").glob("*.txt")
+    assert figure.stem == summary.stem
+    for path in (figure, summary):
+        assert len(path.name.encode("utf-8")) <= 244
+        assert path.stat().st_size > 0
 
 
 def test_curve_arrays_and_plot_cover_both_algorithms(tmp_path):

@@ -1,0 +1,5 @@
+N,t,base_count,order_filter,pauli,algorithm,clean,cost
+55,13,32,non-power-of-two,X,standard,0.9875502127836744,63.145394670072704
+55,13,32,non-power-of-two,X,kitaev,0.9875502127836744,3.887022720566234
+55,13,32,non-power-of-two,Z,standard,0.9875502127836744,75.86580452714601
+55,13,32,non-power-of-two,Z,kitaev,0.9875502127836744,22.21490513494546

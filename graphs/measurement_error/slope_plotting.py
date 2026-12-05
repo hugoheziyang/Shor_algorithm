@@ -40,7 +40,11 @@ def _title(result):
     ]
     if config.postprocess_mode == "ekera":
         ekera = config.ekera_config
-        postprocess += f" (B={ekera.frequency_search_bound}, c={ekera.smoothness_multiplier:g}, M={result.metadata['effective_ekera_order_bit_bound']})"
+        postprocess += (
+            f" (B={ekera.frequency_search_bound}, c={ekera.smoothness_multiplier:g}, "
+            f"M={result.metadata['effective_ekera_order_bit_bound']}, "
+            rf"$q<2^{{{ekera.cutoff_exponent:g}t}}$)"
+        )
     if config.base_mode == "fixed":
         context = f"N={config.N}, a={config.a}, r={config.true_order}, m={config.m}"
     else:
@@ -219,6 +223,15 @@ def plot_position_losses(
     config = result.config
     t = config.t_values[0]
     conventional_bits = default_num_phase_bits(config.N)
+    mean_m = config.m if config.base_mode == "fixed" else result.metadata["mean_m"]
+    boundary = 2 * mean_m
+    transition = t / 2 + mean_m
+    cutoff_transition = (
+        config.ekera_config.cutoff_exponent * t + mean_m
+        if config.postprocess_mode == "ekera"
+        else None
+    )
+    m_symbol = "m" if config.base_mode == "fixed" else r"\bar m"
     figure, (loss_axis, cumulative_axis, difference_axis) = plt.subplots(
         3,
         1,
@@ -281,11 +294,6 @@ def plot_position_losses(
     for axis in (loss_axis, cumulative_axis, difference_axis):
         axis.axhline(0, color="black", linewidth=0.8, alpha=0.5)
         axis.grid(alpha=0.2)
-        boundary = (
-            2 * config.m
-            if config.base_mode == "fixed"
-            else 2 * result.metadata["mean_m"]
-        )
         if boundary <= t:
             axis.axvline(
                 boundary + 0.5 if config.base_mode == "fixed" else boundary,
@@ -296,6 +304,26 @@ def plot_position_losses(
                 if config.base_mode == "fixed"
                 else f"{'Sample mean' if config.base_mode == 'random' else 'Mean'} 2m={boundary:g}",
             )
+        if transition <= t:
+            axis.axvline(
+                transition,
+                color="#CC79A7",
+                linestyle="-.",
+                linewidth=1.5,
+                label=rf"Heuristic $t/2+{m_symbol}={transition:.4g}$",
+            )
+        if (
+            cutoff_transition is not None
+            and cutoff_transition != transition
+            and cutoff_transition <= t
+        ):
+            axis.axvline(
+                cutoff_transition,
+                color="#56B4E9",
+                linestyle=(0, (3, 1, 1, 1)),
+                linewidth=1.5,
+                label=rf"Cutoff heuristic $\alpha t+{m_symbol}={cutoff_transition:.4g}$",
+            )
         if conventional_bits <= t:
             axis.axvline(
                 conventional_bits,
@@ -304,7 +332,18 @@ def plot_position_losses(
                 alpha=0.9,
                 label=rf"Conventional $t_0=2\lceil\log_2 N\rceil+1={conventional_bits}$",
             )
-        axis.legend(loc="best", fontsize=9)
+    legend_entries = {}
+    for axis in (loss_axis, cumulative_axis, difference_axis):
+        handles, labels = axis.get_legend_handles_labels()
+        for handle, label in zip(handles, labels, strict=True):
+            legend_entries.setdefault(label, handle)
+    figure.legend(
+        list(legend_entries.values()),
+        list(legend_entries),
+        loc="outside lower center",
+        ncols=2,
+        fontsize=9,
+    )
     loss_axis.set_ylabel(r"Single-position loss $\Delta_{A,i}(t)=P_0(t)-P_{A,i}(t)$")
     cumulative_axis.set_ylabel(
         r"Cumulative loss $C_A(n;t)=\sum_{i=1}^{n}\Delta_{A,i}(t)$"

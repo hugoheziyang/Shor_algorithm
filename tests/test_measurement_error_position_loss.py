@@ -60,9 +60,16 @@ def test_exact_profile_uses_fixed_t_and_matches_the_full_slope():
         assert kit["cumulative_difference_standard_error"] is None
 
 
-@pytest.mark.parametrize("mode", ["one_shot", "ekera"])
-def test_every_sampled_position_and_cumulative_sum_agree_with_exact(mode):
-    cfg = config(postprocess_mode=mode)
+@pytest.mark.parametrize(
+    "mode,cutoff_exponent",
+    [("one_shot", 0.5), ("ekera", 0.5), ("ekera", 0.3), ("ekera", 0.8),
+     ("ekera", 0), ("ekera", 1)],
+)
+def test_every_sampled_position_and_cumulative_sum_agree_with_exact(mode, cutoff_exponent):
+    cfg = config(
+        postprocess_mode=mode,
+        ekera_config=EkeraPostprocessingConfig(0, 1, cutoff_exponent=cutoff_exponent),
+    )
     reference = run_position_loss(cfg)
     result = run_position_loss(
         replace(cfg, method="monte-carlo", trials=12000, seed=91)
@@ -135,7 +142,10 @@ def test_multiple_phase_precisions_are_rejected():
 
 
 @pytest.mark.parametrize("method", ["exact", "monte-carlo"])
-def test_cli_plots_and_exports_every_position_and_cumulative_endpoint(tmp_path, method):
+@pytest.mark.parametrize("cutoff_exponent", [0, 0.3, 0.5, 1])
+def test_cli_plots_and_exports_every_position_and_cumulative_endpoint(
+    tmp_path, method, cutoff_exponent
+):
     output, data = tmp_path / "positions.png", tmp_path / "positions.csv"
     command = [
         sys.executable,
@@ -153,6 +163,8 @@ def test_cli_plots_and_exports_every_position_and_cumulative_endpoint(tmp_path, 
         "0",
         "--ekera-smoothness-multiplier",
         "1",
+        "--ekera-cutoff-exponent",
+        str(cutoff_exponent),
         "--output",
         str(output),
         "--data-output",
@@ -189,3 +201,4 @@ def test_cli_plots_and_exports_every_position_and_cumulative_endpoint(tmp_path, 
     assert metadata["position_sampling"] == "exhaustive"
     assert metadata["conventional_phase_bits"] == 11
     assert metadata["model_version"] == 3
+    assert metadata["ekera_config"]["cutoff_exponent"] == cutoff_exponent

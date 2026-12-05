@@ -159,7 +159,18 @@ python graphs/measurement_error/plot_position_loss_and_cumulative.py \
 ```
 
 Use `--postprocess one_shot` for ordinary one-shot continued fractions.
-The usual Ekerå B, c, and M options are supported. `--bits` defaults to
+The usual Ekerå B, c, and M options are supported. Add
+`--ekera-cutoff-exponent ALPHA` to experiment with the strict denominator
+cutoff `q < 2**(ALPHA*t)`, for `0 <= ALPHA <= 1`. The default `0.5` retains
+Ekerå's square-root cutoff; `1` uses `q < 2**t`. At `0`, the cutoff is
+`q < 1`, so there are no candidates and the recovery probabilities and
+losses are zero. This parameter affects postprocessing for both standard
+and Kitaev and works with every base mode. It is recorded in the figure
+title, automatic filenames (`_cut...`), and JSON `ekera_config`. The existing
+`q < 2**M` candidate filter still applies after selecting the last convergent.
+For example, append `--ekera-cutoff-exponent 0.3` to the command above.
+Use the same `--seed` to compare cutoff values with the same sampled paths.
+`--bits` defaults to
 `2*ceil(log2(N))+1`. For a moderate t, use `--method exact` and omit
 `--trials`, `--seed`, and `--batch-size`; the default exact-outcome cap is
 262144. By default, a fixed base must be coprime and have a non-power-of-two
@@ -233,6 +244,15 @@ For an averaged base ensemble there is no single m: the marker is labelled
 `Mean 2m` in complete-average mode or `Sample mean 2m` in random mode.
 JSON also records the minimum and maximum m. The curves are averaged
 before the cumulative difference or final slope ratio is formed.
+All three panels also mark the heuristic transition position `t/2 + m`,
+using that same fixed-base m or (sample) mean m, i.e. half the existing
+mean 2m value. For a custom Ekerå cutoff exponent `alpha != 0.5`, a separate
+`alpha*t + m` reference is shown when within the plot range. With the default
+cutoff these references coincide and only one is drawn. These positions are
+approximate guides: the reduced phase denominator varies, and the transition
+can be shifted or broadened by the recovery rule and feedback propagation.
+JSON records both positions, including positions outside the plot range.
+The combined legend appears below the panels.
 Losses remain signed, so cumulative curves can decrease and can exceed one;
 they are loss coefficients rather than probabilities. Axis bounds are
 `--loss-y-min/max` for the top panel and `--cumulative-y-min/max` for the
@@ -243,6 +263,294 @@ The site CSV includes each i, P0, Pi, paired loss, cumulative loss, trial
 count, standard errors, and intervals, including the cumulative difference.
 Output path overrides match the
 slope tools above.
+
+### `plot_base_averaged_order_recovery_vs_error_count_or_work_bits.py`
+
+Conditions on **exactly k injected measurement readout flips**, selecting a
+uniform k-subset of the t positions without replacement. Kitaev flips enter
+feedback immediately; k does not count additional output changes caused by
+that feedback. Both implementations use full-distribution eigenphase sampling.
+
+The upper panel defaults to the signed recovery loss `P_A[0] - P_A[k]`, and
+the lower panel shows `P_standard[k] - P_Kitaev[k]`. Use `--quantity success`
+for raw exact-order recovery probabilities in the upper panel. Zero errors
+give identical paired standard/Kitaev outcomes and exactly zero gap.
+`--quantity gap --x-axis L` (or `t`) instead produces a single gap panel.
+
+Generate both views using the five-N-per-L config, for all L from 6 to 16:
+
+```bash
+python graphs/measurement_error/plot_base_averaged_order_recovery_vs_error_count_or_work_bits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --x-axis both --error-counts 0 1 2 3 4 5 6 \
+  --base-mode random --trials 20000 --seed 123 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+- `--x-axis errors` plots against k, with one color per L group (or per N
+  with `--no-average-n-within-L`).
+- `--x-axis L` plots against L, with one color per requested k.
+- `--x-axis t` plots against the actual number of phase-estimation bits,
+  which defaults to `t=2L+1`, with one color per k. This requires distinct
+  phase-bit counts across work sizes; a common `--bits T` cannot distinguish
+  multiple L groups on this axis. `--x-axis both` keeps the errors and L views.
+- `--average-n-within-L` is enabled by default: first average uniformly over
+  eligible coprime bases at each N, then give every N within L equal weight.
+  `--show-individual-n` adds the individual base-averaged N results.
+- `--numbers 55 2173` provides numbers directly instead of a JSON file.
+  `--work-bits 6 10 16` selects L groups before sampling.
+- `--min-L 11` selects `L >= 11`, also before fresh sampling. It is an
+  inclusive cutoff: use 11 to plot strictly greater than L=10. This combines
+  with `--work-bits` and also filters saved results without resampling.
+- `--base-mode random --trials T` draws T uniform bases with replacement per
+  N, sharing those trials across all k. `--base-mode all --trials-per-base T`
+  gives each eligible base T trials per k. All mode enumerates bases;
+  quantum measurements and error positions are still sampled. Bases with
+  the same order are pooled with their multiplicities and independent trials.
+- Eligible bases satisfy `2 <= a <= N-2` and `gcd(a,N)=1`. The default
+  `--order-filter all` matches the recovery-probability plots; optionally use
+  `--order-filter non-power-of-two`.
+- Default precision is `t=2L+1`; `--bits T` overrides it. Each requested k
+  must satisfy `0 <= k <= t` for every selected N.
+- Both `--postprocess one_shot` and `--postprocess ekera` are supported,
+  including both together. Ekerå options are `--ekera-frequency-bound B`,
+  `--ekera-smoothness-multiplier C`, `--ekera-order-bit-bound M` (default L),
+  and `--ekera-cutoff-exponent ALPHA` (default 0.5).
+- Axis limits: `--loss-y-min/max` (or `--success-y-min/max`) for the upper
+  panel and `--difference-y-min/max` for the lower panel.
+
+Each run saves per-N and per-L CSV files and a JSON containing settings,
+seed entropy, estimates and paired Monte Carlo standard errors, **before**
+rendering PNGs. Default names start with `fixed_error_count_` and contain a
+compact settings digest. `--output-prefix PATH` sets a common custom prefix.
+Progress messages include elapsed time; a simulation-time summary is printed
+after sampling, followed by total elapsed time including saving and plotting.
+The approximate pointwise 95% intervals include base sampling in random
+mode and use stratified variances in all mode. They condition on the chosen
+N set; between-N spread is saved separately. Both implementations share
+bases, eigenphases, measurement uniforms and masks; each k still has the
+correct uniform-subset marginal distribution. Covariance between different
+k values is not exported.
+
+Switch views, select k/L values, or change axes without resampling:
+
+```bash
+python graphs/measurement_error/plot_base_averaged_order_recovery_vs_error_count_or_work_bits.py \
+  --load-data PATH_TO_SAVED_JSON --x-axis L --error-counts 1 2 3 \
+  --show-individual-n --difference-y-min 0 --difference-y-max 0.08
+```
+
+For a log-log gap plot with one curve per designated fixed error count:
+
+```bash
+python graphs/measurement_error/plot_base_averaged_order_recovery_vs_error_count_or_work_bits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --x-axis L --quantity gap --log-log --min-L 11 --error-counts 1 2 3 \
+  --base-mode random --trials 100000 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+This command runs new simulations for the selected L groups. To replot
+existing results, replace `--numbers-file` and the simulation options with
+`--load-data PATH_TO_SAVED_JSON`. `--log-log` requires `--quantity gap` and
+`--x-axis L` or `t`; it applies logarithmic scales to both axes. A power law
+`G(k,L) = A*L**(-beta)` appears as a straight line with slope `-beta`.
+
+The script first computes the usual signed averages over every eligible
+base and supplied N, then omits nonpositive plotted means and reports their
+L/k values. It preserves their signs in the data, without taking absolute
+values. Curves break at omitted points. A cutoff does not guarantee positive
+gaps at every retained L. Filtering noisy estimates by sign can bias an
+apparent scaling trend; this view does not automatically fit a power law.
+
+Error bars use the original paired Monte Carlo uncertainty. A positive
+estimate whose 95% interval reaches zero is marked by a hollow downward
+triangle; its lower whisker is omitted and its upper whisker is retained.
+Individual-N overlays also omit nonpositive markers while the averaged
+curves retain every N's signed contribution. Entirely nonpositive curves
+are reported and skipped; an entirely nonpositive selection gives a clear
+error. Logarithmic gap-axis bounds must be strictly positive.
+
+Gap-only views save per-L and per-N CSVs ending in `_vs_L_gap.csv` and
+`_vs_L_gap_by_number.csv`, with `_gap_loglog` for logarithmic views and
+`_vs_t_` for a phase-bit horizontal axis. The CSVs include all selected
+signed estimates, errors and intervals, plus `plot_included`,
+`plot_exclusion_reason`, and `lower_ci_nonpositive`. Plot files use distinct
+names for linear and logarithmic views. Use `--difference-y-min/max` to set
+the gap-only vertical limits.
+
+At fixed t, the earlier independent-p model is the binomial mixture
+`P_A(p) = sum_k binom(t,k) p^k (1-p)^(t-k) P_A[k]`. The single-error gap is
+`G(1,L)=D_L/t`, where `D_L` is the full first-order cumulative loss
+difference, using the same bases, N values, t and postprocessing. A fixed k
+corresponds to a decreasing fraction `k/(2L+1)` as L grows under the default
+precision convention.
+
+To investigate scaling, use `--x-axis L --quantity scaling`, or use
+`--x-axis t --quantity scaling` to plot against `t=2L+1`. The upper panel
+shows the signed rescaled gap `D[k,L] = t*G(k,L)`, with a curve for each k;
+the lower panel shows `D[k,L]/L`. The definition uses the actual QPE bit
+count t, and the paired standard errors are multiplied by t and t/L,
+respectively. The existing base/N averaging, filters and individual-N
+overlays also apply. For example, replot saved results without sampling:
+
+```bash
+python graphs/measurement_error/plot_base_averaged_order_recovery_vs_error_count_or_work_bits.py \
+  --load-data PATH_TO_SAVED_JSON --x-axis L --quantity scaling \
+  --error-counts 1 2 3 4
+```
+
+For k=1, this D is exactly the first-order cumulative difference. For k>1,
+it is a diagnostic rescaling of simultaneous-k-error recovery probabilities,
+and does not represent a cumulative sum of single-error losses. Under the
+default `t=2L+1`, `D[k,L]=o(L)` is equivalent to `G(k,L)->0`; finite-size
+plots provide evidence about this condition, not a proof of an asymptotic
+limit or eventual monotonicity. With a fixed `--bits T`, `D=o(L)` alone is
+insufficient to conclude the gap vanishes, which is noted on the figure.
+These conclusions concern the specified N ensemble and postprocessing.
+
+Changing the horizontal axis from L to `t=2L+1` gives the same scaling
+evidence under an affine change of coordinates. The normalized vertical
+quantity remains `D[k,L]/L`; dividing D by t instead would reproduce the
+original recovery gap G.
+
+The scaling view also saves selected per-L (or per-N, if averaging is
+disabled) and per-N CSV files ending in `_vs_L_scaling.csv` and
+`_vs_L_scaling_by_number.csv` (or `_vs_t_...` for the t axis). They include the original gap and uncertainty,
+`rescaled_gap`, `rescaled_gap_over_L`, and their errors and 95% intervals.
+The original JSON is preserved. Use `--scaled-gap-y-min/max` for the upper
+panel and `--normalized-gap-y-min/max` for the lower panel; these are aliases
+for the existing upper/lower axis bounds.
+
+### `plot_mean_log_order_vs_work_bits.py`
+
+Computes the uniform coprime-base mean of `m=log2(r)` for each N, then gives
+every supplied N at the same L equal weight. It fits `mean m = alpha*L+beta`
+by least squares with equal weight per L, and plots both the means and fit
+residuals. The five-moduli example covers every integer L from 6 through 16.
+This is a classical order calculation; no QPE or noisy measurements are run.
+
+```bash
+python graphs/measurement_error/plot_mean_log_order_vs_work_bits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --base-mode all --show-individual-n
+```
+
+The default `--base-mode all` averages exactly over every base
+`2 <= a <= N-2, gcd(a,N)=1`. To sample uniformly with replacement instead:
+
+```bash
+python graphs/measurement_error/plot_mean_log_order_vs_work_bits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --base-mode random --trials 100000 --seed 123 --show-individual-n
+```
+
+For this mean-order fitting script, the separate config
+`graphs/config/mean_log_order_numbers_five_per_work_bits_to_30.json` extends
+the same selection to five N values at every L from 6 through 30 (125 total).
+It retains the updated L=6,...,16 entries and uses the same 10%, 30%, 50%,
+70%, and 90% target positions throughout each bit range. For practical
+runtimes at L=30, sample bases instead of enumerating all coprime bases:
+
+```bash
+python graphs/measurement_error/plot_mean_log_order_vs_work_bits.py \
+  --numbers-file graphs/config/mean_log_order_numbers_five_per_work_bits_to_30.json \
+  --base-mode random --trials 100000 --seed 123 --show-individual-n
+```
+
+`--trials` counts base draws per N and only applies in random mode. The
+default `--order-filter all` matches the recovery comparison. To condition
+on non-power-of-two orders, add `--order-filter non-power-of-two` and use
+the cumulative-difference example config, whose entries all admit such orders.
+
+The default is the real-valued `log2(r)`. Use `--m-definition ceil` to
+study `ceil(log2(r))`, matching the m marker in the position-loss plots.
+Add `--fit-through-origin` to fit `mean m=alpha*L` with beta fixed to zero.
+The fit reports alpha, beta, centered R-squared, RMSE, and maximum absolute
+residual; these describe the supplied finite set of moduli.
+
+`--show-individual-n` overlays each N's base mean. In random mode, the
+error bars show pointwise approximate 95% base-sampling uncertainty,
+combined across N with equal N weights. Exact mode has no Monte Carlo
+uncertainty. The exported between-N standard deviation describes the spread
+of the supplied N means and is separate from Monte Carlo uncertainty.
+Residual-panel bars show the mean's Monte Carlo uncertainty without
+fit-parameter uncertainty. Axis bounds are `--y-min` and `--y-max`.
+
+Outputs are a PNG, per-L CSV, `_by_number.csv`, and JSON including the fit,
+input numbers, definition of m, base filter, and sampling seeds. Use
+`--output`, `--data-output`, `--number-data-output`, and `--metadata-output`
+to set paths; default filenames use a short settings hash.
+Each per-N progress message includes elapsed time. The terminal also prints
+the calculation time after fitting and total elapsed time after saving and
+plotting. The existing JSON `time_taken_seconds` records pre-plot elapsed time.
+
+### `plot_cumulative_difference_vs_work_bits.py`
+
+Plots the cumulative Kitaev-minus-standard loss at a designated cutoff,
+averaged first over eligible coprime bases of each N and then equally over
+the supplied moduli sharing the same work-register size L. In symbols,
+`D_L = (1/K_L) sum_(N in group L) E_base[C_Kit(n_L;t_L)-C_std(n_L;t_L)]`.
+Every N has equal weight within its L group, regardless of its number of bases.
+
+```bash
+python graphs/measurement_error/plot_cumulative_difference_vs_work_bits.py \
+  --numbers-file graphs/config/cumulative_difference_numbers_five_per_work_bits_example.json \
+  --base-mode random --trials 10000 --seed 123 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+The new example JSON has five distinct odd semiprimes for every
+`L` from 6 through 16, with the same flat `{"numbers": [...]}` format as the
+other number sweeps. Its own N selection ensures every entry admits
+non-power-of-two orders and is compatible with the default filter.
+Other JSON files may have any positive number of moduli per L. Entries
+must be distinct odd composite non-perfect-powers.
+
+The cumulative cutoff n and the QPE precision t are separate settings:
+
+- By default, `n_L=t_L=2L+1`. The plotted value is then the difference
+  between the full initial recovery-loss coefficients at that precision.
+- `--extra-bits K` uses `t_L=2L+1+K`, while retaining `n_L=2L+1`.
+- `--bits T` uses the same QPE precision T for every N, while retaining
+  `n_L=2L+1`. It cannot be combined with `--extra-bits`.
+- `--cumulative-limit N_MAX` instead uses that same fixed cutoff for every
+  modulus. The script rejects a cutoff larger than the QPE precision.
+
+For example, append `--extra-bits 10` to study the first `2L+1` readout
+positions of longer QPE circuits. With n<t, this is a prefix of the loss
+coefficient for the full t-bit circuit, rather than a shorter-circuit run.
+
+`--base-mode random` (default) uses the requested total paired trials per N
+and position. `--base-mode all` averages every eligible base with equal
+weight; in Monte Carlo mode, trials are per base, N and position, with
+same-order reuse as in the position plot. The default order filter remains
+`non-power-of-two`; use `--order-filter all` to include power-of-two orders.
+For small t, `--base-mode all --method exact` includes all bases and all
+measurement outcomes; omit sampling options. Exact mode checks the outcome
+cap for every N before beginning. Monte Carlo is the default for this sweep.
+
+All usual Ekerå B, c and M parameters are supported. Without an explicit M,
+the order bound is M=L separately for each N. An explicit M must bound all
+orders in every selected base population; this is checked before simulation.
+Each N receives an independent random stream keyed by its value and the
+saved root seed, so changing input order does not change an N's estimate.
+
+The error bars show pointwise approximate 95% Monte Carlo uncertainty
+conditional on the chosen moduli: `SE_L = sqrt(sum_N SE_N^2)/K_L`.
+The per-N standard errors retain paired covariance between algorithms and
+between bit positions. The summary separately records the observed
+between-N sample standard deviation; error bars do not assert population
+uncertainty over untested moduli. Use `--show-individual-n` to overlay each
+modulus's base-averaged value.
+
+Axis bounds are `--difference-y-min/max` (aliases `--y-min/max`). Output
+consists of a PNG, an L-average CSV, a `_by_number.csv` with every N's
+precision, cutoff, cumulative values and uncertainty, and JSON with compact
+per-N/order audit data and seeds. Default names start
+`cumulative_difference_vs_work_bits_` and include a settings digest. Override
+paths using `--output`, `--data-output`, `--number-data-output`, and
+`--metadata-output`.
 
 ### `plot_phase_estimation_distribution.py`
 
@@ -835,7 +1143,23 @@ For each `(N,p)`, the script first averages uniformly over that `N`'s eligible
 bases. It then gives every supplied `N` at the same `L` equal weight. In peak
 mode, it maximizes this `L`-level mean difference over `p`, so all five moduli
 in a group share the plotted `p*(L)`. The example contains five distinct odd
-semiprimes at each of `L=6,8,10,12,14,16`.
+semiprimes at every integer `L` from 6 through 16.
+
+The recovery example selects the nearest unused odd distinct-prime semiprime
+to the 10%, 30%, 50%, 70%, and 90% positions in each interval
+`[2**(L-1), 2**L)`, breaking ties toward smaller N. The same deterministic
+rule applies at every L; small-L choices are limited by available semiprimes.
+For example, L=10 uses `[565, 667, 767, 871, 973]`. This spreads the examples
+through each range without claiming uniform random sampling of moduli.
+
+Add `--show-individual-n` together with `--average-n-within-L` to overlay
+each N's base-averaged result on both panels. In peak mode, these individual
+points use the group's selected `p*(L)`, so their equal mean is the plotted
+group value. The overlay legends appear outside the plotting area.
+
+Automatic output filenames are shortened with a settings hash when needed
+to stay within filesystem limits. The numerical summary is saved before
+rendering the figure. Use `--output` and `--summary-output` to choose paths.
 
 - The default phase-register size is `t(N)=2*ceil(log2(N))+1`. Thus the `L`
   sweep studies the standard Shor scaling where both problem size and phase
@@ -1758,8 +2082,10 @@ python graphs/depolarizing_error/plot_noisy_cf_membership_normalized_excess_vs_o
 
 ## Coherent Inverse-QFT Error Scripts
 
-These scripts use the statevector implementations for both algorithms. The
-phase-distribution and overrotation-sweep scripts apply the same systematic
+The original overrotation scripts use the statevector implementations for both
+algorithms. The Gaussian sweep also supports the trajectory backend used by the
+new baseline and sensitivity scripts below. The phase-distribution and
+overrotation-sweep scripts apply the same systematic
 fractional error at all `t(t-1)/2` logical inverse-QFT rotation locations:
 
 ```text
@@ -1768,6 +2094,214 @@ theta -> (1 + epsilon) * theta
 
 Hadamards and swaps remain ideal. For Kitaev QPE, the rotations are the
 semiclassical feed-forward equivalents of the standard controlled-phase gates.
+All three coherent-error plots use blue for Standard and orange for Kitaev,
+including the recovery uncertainty bands. Phase-distribution overlays use
+different line styles for different overrotation values.
+
+All coherent-error scripts support `--order-filter non-power-of-two` to
+restrict the multiplicative order `r=ord_N(a)`, rather than the numerical
+value of the base a. For example, a=2 modulo 21 is allowed because r=6.
+In random-base mode this samples uniformly over qualifying coprime bases in
+`2 <= a <= N-2`, with replacement; it does not weight orders equally.
+A fixed base with excluded order, or an N with no qualifying bases, gives
+an error before simulation. The default `--order-filter all` retains every
+eligible base and preserves the existing seeded sampling. The selected
+filter is recorded in the saved data and titles.
+
+### Trajectory baselines: `plot_rotation_noise_baselines.py`
+
+Compares independent Gaussian rotation-angle errors with their exactly
+equivalent discrete channels, using full-distribution conditional eigenphase
+trajectories. It avoids the full Standard control/work statevector and its
+amplitude-size limit. Standard retains a CZ opportunity at every physical CP
+gate (`t(t-1)/2` gates). Compiled Kitaev retains a Z opportunity at every
+physical feedback phase gate (`t-1` gates), including zero-angle feedback
+rotations; its first round has no feedback gate. All locations are independent
+and multiple faults can occur in a trial.
+
+```bash
+python graphs/coherent_error/plot_rotation_noise_baselines.py \
+  21 --base-mode random --bits 11 --trials 20000 \
+  --min-sigma 0 --max-sigma 0.3 --num-points 31 \
+  --noise-representation compare \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+`--noise-representation gaussian`, `discrete`, or `compare` selects the
+representation; the dedicated script defaults to `compare`. The left panel
+uses blue for Standard, orange for Kitaev, solid lines for Gaussian, and
+dashed lines with hollow square markers for discrete noise. The right panel
+shows Gaussian minus discrete recovery probabilities with paired, approximate
+pointwise 95% intervals (purple for Standard, green for Kitaev).
+
+The conversion is `p=(1-exp(-sigma**2/2))/2`. Independent Gaussian and
+discrete trajectories therefore have identical ensemble probabilities, while
+finite sampled estimates can differ. The equivalence applies to zero-mean
+Gaussian angle noise; fixed systematic overrotation remains a separate model.
+The Z/CZ faults here are at rotation gates, rather than the generic control
+error gaps used by the control-error scripts.
+
+Plot directly against a per-rotation fault probability:
+
+```bash
+python graphs/coherent_error/plot_rotation_noise_baselines.py \
+  21 --a 11 --bits 11 --trials 20000 \
+  --noise-representation discrete --x-axis p \
+  --min-p 0 --max-p 0.2 --num-points 41
+```
+
+Use `--sigma ...` or `--probabilities ...` (`--p ...`) for an explicit grid
+on the matching axis. Gaussian/compare plots on the p axis require `p < 1/2`;
+discrete-only runs support the full interval `[0,1]`. All existing Ekerå
+parameters, `--base-mode fixed|random`, `--a`, and `--seed` are supported.
+`--trials` is the total per curve/grid point, including in random-base mode.
+Base choices, eigenphases and measurement uniforms are shared across the
+comparison; each algorithm/representation has its own noise stream. This
+coupling is retained in the difference intervals. The CSV stores per-series
+estimates; the JSON also stores differences, covariance, bases, true orders,
+seed entropy and physical site counts. `--batch-size` controls memory use.
+Omitting the seed gives fresh randomness. Progress and total elapsed time are
+printed. `--output`, `--data-output`, and `--metadata-output` override paths.
+
+The existing Gaussian sweep can use this backend by adding
+`--backend trajectory`, optionally with `--noise-representation compare` and
+the axis/grid flags above. Its default remains the existing Gaussian
+statevector implementation, preserving existing seeded results and filenames.
+
+### Rotation sensitivity: `plot_rotation_initial_slopes_vs_control_qubits.py`
+
+Plots the signed initial recovery-loss slopes
+`S_A(t)=-dP_A/dp at p=0`, where p is the independent physical Z/CZ fault
+probability just defined. The estimator samples one gate uniformly per trial:
+
+```text
+S_A = n_A * mean(I_clean - I_single_fault)
+n_Standard = t(t-1)/2, n_Kitaev = t-1
+Gaussian quadratic sensitivity C_A = S_A/4
+```
+
+Clean and faulty trajectories share the base, eigenphase and measurement
+uniforms; Standard and Kitaev choose their fault locations independently.
+Each recovered order is checked against that trial's base-specific true order.
+This directly estimates the derivative without a p/sigma grid or finite
+differences, and retains signed losses. It uses the same trajectory backend
+and has no full-statevector or exact-outcome-count limit.
+
+For scaling with the problem size, the default convention is
+`L=ceil(log2(N))`, `t=2L+1`. By default the script reads the existing
+five-N-per-L configuration and uses random coprime bases. For example:
+
+```bash
+python graphs/coherent_error/plot_rotation_initial_slopes_vs_control_qubits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --min-L 6 --max-L 12 --trials 20000 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+This file has five distinct N values for every L from 6 through 16, so each
+point at t=13,15,...,33 averages five numbers with equal weight. It is also
+the default when no N, number list or numbers file is supplied. The N values
+are fixed in the file and screened to admit non-power-of-two orders: N=51
+and N=85, whose orders are all powers of two, have been replaced by N=33
+and N=87. This restriction applies to N only; by default sampling still
+includes every eligible coprime base, including those with power-of-two
+order. Add `--order-filter non-power-of-two` to exclude those bases. Bases are
+sampled afresh on every trial unless `--a`
+or fixed-base mode is selected. `--trials 20000` allocates 20,000 paired trials
+to each N, giving 100,000 paired trials across the five N values at each t.
+Terminal output lists the number of N values averaged at each t.
+
+Or supply `--numbers 21 55 77 209`. Slopes are averaged over bases within
+each N, then equally over the supplied N values sharing the same t; the ratio
+is taken after averaging. The left panel shows Standard in blue and Kitaev in
+orange. The right shows the raw slope ratio in purple, with a grey dashed
+gate-count reference `t/2`. Gate counts alone do not determine the recovery
+sensitivity ratio. Intervals are approximate pointwise 95% Monte Carlo
+intervals, conditional on the supplied N set. The paired covariance is
+retained when averaging and when computing the Fieller ratio interval. An
+unresolved Kitaev denominator gives an undefined/unbounded ratio interval,
+which is recorded rather than forced to a finite interval.
+Hollow ratio markers identify finite point estimates whose Fieller intervals
+are unbounded.
+
+For a fixed N with varied phase precision:
+
+```bash
+python graphs/coherent_error/plot_rotation_initial_slopes_vs_control_qubits.py \
+  21 --a 11 --min-bits 7 --max-bits 31 --bits-step 2 \
+  --trials 20000 --postprocess ekera \
+  --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+`--bits 7 11 15 19` provides an explicit t list. These overrides change
+precision at fixed N; omitting them retains `t=2L+1`. `--a` selects fixed-base
+mode unless a base mode is explicitly supplied; without `--a`, the slope
+script defaults to random-base mode. Use `--normalization p0` or `per-gate`
+to divide the left-panel slopes by their shared clean success probability or
+their respective gate counts. The right panel defaults to the raw slope
+ratio (`--ratio slope`). Select `--ratio mean-loss` for the average loss per
+gate ratio:
+
+```text
+Q(t) = (S_Standard / n_Standard) / (S_Kitaev / n_Kitaev)
+     = 2 * (S_Standard / S_Kitaev) / t
+```
+
+This scales the Fieller interval by the same factor 2/t. The ratio choice
+is independent of the left-panel normalization. The linear mean-loss ratio
+panel defaults to y=0 through y=1 with ticks every 0.1, without a Q=1
+line by default. Override the limits with `--ratio-y-min` and
+`--ratio-y-max` (aliases `--y-min` and `--y-max`), including with
+`--load-data`. For example, `--y-min 0.3 --y-max 0.8` selects a narrower
+view. These are display limits; all estimates and uncertainty intervals
+remain in the saved data. Raw slope ratios and logarithmic plots retain
+automatic limits unless bounds are supplied; logarithmic limits must be
+positive. Add `--reference-c 0.5`, for example, to draw
+a dotted horizontal reference at 0.5 in the ratio panel. It is
+supported for both ratio choices and with `--load-data`, and its value is
+saved in the JSON metadata. References must be finite and positive.
+Use `--count-reference` to include Q=1 explicitly. For the raw slope ratio,
+the existing t/2 reference is shown by default; `--no-count-reference`
+hides it. References use the same displayed y-range as the data.
+To plot both per-gate losses and their ratio
+while excluding power-of-two orders:
+
+```bash
+python graphs/coherent_error/plot_rotation_initial_slopes_vs_control_qubits.py \
+  --numbers-file graphs/config/order_recovery_numbers_five_per_work_bits_example.json \
+  --base-mode random --order-filter non-power-of-two --trials 100000 \
+  --normalization per-gate --ratio mean-loss \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+`--x-axis L` is supported with the default precision convention.
+`--show-individual-n` overlays faint individual N estimates behind the
+averaged curves in both panels, including each N's own loss ratio. The
+main ratio still uses the averaged slopes, rather than averaging individual
+ratios. It also works with `--load-data`. `--log-log` uses log
+axes and omits nonpositive plotted estimates, preserving all signed values
+in the data; finite-size plots supply scaling evidence rather than an
+asymptotic proof.
+
+Each run saves an aggregate CSV, a `_by_number.csv`, and a JSON with raw
+means, covariance, Gaussian coefficients, ratio intervals, base/site sampling
+records and seeds before rendering the PNG. The same output overrides and
+batch-size option are available. Progress includes elapsed time, and the total
+program time is printed after saving.
+
+To change a saved slope figure without drawing new trajectories, load its
+JSON (rather than its CSV):
+
+```bash
+python graphs/coherent_error/plot_rotation_initial_slopes_vs_control_qubits.py \
+  --load-data path/to/saved_slopes.json --normalization per-gate --ratio mean-loss
+```
+
+This recomputes the plotted quantities and intervals from saved means and
+covariance, retaining the original sampling and leaving the source file
+unchanged. `--load-data` accepts plotting/output options only: changing the
+base filter, trials or postprocessing requires a fresh simulation. The
+replot JSON references the source for the original base sampling records.
 
 ### `plot_phase_estimation_distribution.py`
 
@@ -1780,7 +2314,7 @@ python graphs/coherent_error/plot_phase_estimation_distribution.py 15 --a 2 --al
 
 ### `plot_order_recovery_success_vs_overrotation.py`
 
-Plots exact true-order recovery probability versus `epsilon`. By default it
+Estimates the probability of recovering the exact true order versus `epsilon`. By default it
 sweeps 21 points from `-0.1` through `0.1`; `--overrotation` supplies an
 explicit list instead.
 
@@ -1790,7 +2324,7 @@ python graphs/coherent_error/plot_order_recovery_success_vs_overrotation.py 15 -
 
 ### `plot_order_recovery_success_vs_gaussian_angle_error.py`
 
-Plots exact true-order recovery against a physical, absolute angle-error
+Estimates exact true-order recovery against a physical, absolute angle-error
 standard deviation in radians. At each trial and gate occurrence, the error is
 sampled independently. The Kitaev curve uses
 `delta_j ~ N(0, sigma_1q^2)` at its `t-1` compiled single-qubit feedback
@@ -1806,6 +2340,89 @@ Use `--sigma 0 0.01 0.05` to supply an explicit shared numeric grid; each
 value is interpreted as `sigma_1q` for Kitaev and `sigma_2q` for standard QPE.
 The CSV records the gate type and number of noisy physical locations for every
 curve.
+
+### Coprime-base sampling
+
+All three coherent-error scripts also support `--base-mode random`. For each
+trial, this draws a base uniformly with replacement from the integers satisfying
+`2 <= a <= N-2` and `gcd(a,N)=1`. Omit `--a` in this mode. For example:
+
+```bash
+python graphs/coherent_error/plot_order_recovery_success_vs_gaussian_angle_error.py \
+  21 --base-mode random --bits 11 \
+  --min-sigma 0 --max-sigma 0.2 --num-points 51 --trials 10000 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+Here `--trials 10000` means **10,000 total trials per noise-grid point per
+algorithm**, each with a random base; it does not mean 10,000 trials per base.
+The same base may be selected repeatedly. One base sequence is sampled for the
+run and reused for Standard, Kitaev, and every requested noise value, while
+each curve retains its own angle-noise and measurement randomness. This keeps
+the sampled base ensemble the same throughout the comparison.
+
+Recovery is checked against the true multiplicative order of each trial's own
+base. Orders are cached once per distinct sampled base. The success probability
+estimates the uniform coprime-base average, including the randomness of base
+selection in its per-point Monte Carlo standard error. Different plotted points
+are correlated through their shared base choices. In the phase-distribution
+script, the histogram is the sampled mixture over bases, which can have
+different orders.
+
+Omitting `--seed` samples fresh bases and quantum outcomes. Supplying a seed
+reproduces both. Random-base CSVs identify `base_mode=random`, leave `a` and
+the recovery CSV's single `true_order` blank, record `sampled_base_count`, and
+link to a companion `<data-stem>_bases.json`. This JSON saves the seed entropy,
+ordered base sequence, each sampled base's true order and trial count, and
+the simulation settings. Default random-base filenames include the trial count
+and seed entropy. The metadata path and total elapsed time are printed.
+
+The default remains `--base-mode fixed`: `--a 11` retains the existing fixed-base
+workflow, and omitting `--a` in fixed mode still uses `a=2`. Existing fixed-base
+filenames and seeded simulation results are preserved. CSVs now also include
+`N`, `a`, `base_mode`, `sampled_base_count`, and `base_metadata_file`.
+
+### Postprocessing options
+
+All three coherent-error scripts support `--postprocess one_shot` (the default),
+`--postprocess rescue`, and `--postprocess ekera`. Ekerå uses the existing shared
+classical implementation for both Standard and Kitaev and for both rotation-error
+models. Its options are:
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--ekera-frequency-bound B` | Search measured frequencies `y-B` through `y+B` | `10` |
+| `--ekera-smoothness-multiplier C` | Set the `cm`-smooth missing-factor bound | `10` |
+| `--ekera-order-bit-bound M` | Supply an order bound `r < 2**M` | `ceil(log2(N))` |
+| `--ekera-cutoff-exponent ALPHA` | Require CF denominator `q < 2**(ALPHA*t)` | `0.5` |
+
+`B` must be a nonnegative integer, `C` must be finite and at least one,
+`M` must be a positive integer when supplied, and `ALPHA` must be finite and
+between zero and one. Settings are validated before simulation when Ekerå is
+selected.
+
+For example:
+
+```bash
+python graphs/coherent_error/plot_order_recovery_success_vs_gaussian_angle_error.py \
+  21 --a 11 --bits 11 --trials 10000 \
+  --postprocess ekera --ekera-frequency-bound 0 --ekera-smoothness-multiplier 1
+```
+
+The same postprocessing flags work with the overrotation sweep and phase
+distribution scripts. Postprocessing does not change the quantum circuit,
+sampled angle errors, or phase outcomes for a fixed seed. Recovery probabilities
+remain Monte Carlo estimates; success means the recovered order equals the
+true order. The phase histogram itself is independent of the postprocessor.
+
+Every CSV includes `postprocess_mode`, `ekera_frequency_bound`,
+`ekera_smoothness_multiplier`, `ekera_order_bit_bound`, and
+`ekera_cutoff_exponent`. Ekerå columns are blank for the other modes; a blank
+order-bit bound under Ekerå means the default is inferred from `N`. Recovery
+plot titles also identify the postprocessor and Ekerå settings. Default one-shot
+filenames are retained; rescue outputs add `_rescue` and Ekerå outputs add
+`_ekera_B..._c..._m..._cut...` to distinguish the settings (`mauto` denotes an
+inferred order-bit bound).
 
 All scripts write a PNG under `graphs/coherent_error/figures/` and the
 underlying CSV rows under `graphs/coherent_error/data/` unless custom paths

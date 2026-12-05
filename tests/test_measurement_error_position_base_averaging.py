@@ -52,11 +52,17 @@ def eligible_bases(cfg):
 
 
 @pytest.mark.parametrize("order_filter", ["all", "non-power-of-two"])
-@pytest.mark.parametrize("mode", ["one_shot", "ekera"])
+@pytest.mark.parametrize(
+    "mode,cutoff_exponent",
+    [("one_shot", 0.5), ("ekera", 0.5), ("ekera", 0.3), ("ekera", 0.8)],
+)
 def test_complete_exact_average_equals_explicit_mean_over_every_base(
-    order_filter, mode
+    order_filter, mode, cutoff_exponent
 ):
-    cfg = config(t_values=(6,), order_filter=order_filter, postprocess_mode=mode)
+    cfg = config(
+        t_values=(6,), order_filter=order_filter, postprocess_mode=mode,
+        ekera_config=EkeraPostprocessingConfig(0, 1, cutoff_exponent=cutoff_exponent),
+    )
     result = run_position_loss(cfg)
     bases = eligible_bases(cfg)
     individual = [

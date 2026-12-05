@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import math
+from argparse import ArgumentParser, Namespace
 from pathlib import Path
 
 import numpy as np
 
+from shor_common.classical_post import (
+    DEFAULT_EKERA_CUTOFF_EXPONENT,
+    DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND,
+    DEFAULT_EKERA_SMOOTHNESS_MULTIPLIER,
+    EkeraPostprocessingConfig,
+    validate_ekera_postprocessing_config,
+)
 from shor_common.errors import ErrorConfig, validate_error_config
 from shor_common.modular_unitaries import validate_work_register_size, work_dim
+from shor_common.shor_utils import VALID_POSTPROCESS_MODES, validate_postprocess_mode
 from shor_one_qubit.shor import shor_order_finding_attempt as kitaev_order_attempt
 from shor_standard.shor import shor_order_finding_attempt as standard_order_attempt
 
@@ -14,9 +23,118 @@ from shor_standard.shor import shor_order_finding_attempt as standard_order_atte
 KITAEV_ALGORITHM = "kitaev"
 STANDARD_ALGORITHM = "standard"
 ALGORITHM_CHOICES = (KITAEV_ALGORITHM, STANDARD_ALGORITHM)
+ALGORITHM_COLORS = {
+    KITAEV_ALGORITHM: "#D55E00",
+    STANDARD_ALGORITHM: "#0072B2",
+}
 DEFAULT_MAX_STATEVECTOR_AMPLITUDES = 2**24
 DEFAULT_FIGURE_DIR = Path(__file__).resolve().parent / "figures"
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent / "data"
+POSTPROCESSING_DATA_FIELDS = (
+    "postprocess_mode",
+    "ekera_frequency_bound",
+    "ekera_smoothness_multiplier",
+    "ekera_order_bit_bound",
+    "ekera_cutoff_exponent",
+)
+
+
+def add_postprocessing_arguments(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--postprocess", choices=VALID_POSTPROCESS_MODES, default="one_shot"
+    )
+    parser.add_argument(
+        "--ekera-frequency-bound",
+        type=int,
+        default=DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND,
+        metavar="B",
+        help="For Ekera, search measured frequencies y-B through y+B",
+    )
+    parser.add_argument(
+        "--ekera-smoothness-multiplier",
+        type=float,
+        default=DEFAULT_EKERA_SMOOTHNESS_MULTIPLIER,
+        metavar="C",
+        help="For Ekera, set the cm-smooth missing-factor bound (C >= 1)",
+    )
+    parser.add_argument(
+        "--ekera-order-bit-bound",
+        type=int,
+        default=None,
+        metavar="M",
+        help="For Ekera, supply a bound r < 2**M (default: ceil(log2(N)))",
+    )
+    parser.add_argument(
+        "--ekera-cutoff-exponent",
+        type=float,
+        default=DEFAULT_EKERA_CUTOFF_EXPONENT,
+        metavar="ALPHA",
+        help="For Ekera, require CF denominator q < 2**(ALPHA*t), 0 <= ALPHA <= 1",
+    )
+
+
+def ekera_config_from_arguments(args: Namespace) -> EkeraPostprocessingConfig | None:
+    if args.postprocess != "ekera":
+        return None
+    return validate_ekera_postprocessing_config(
+        EkeraPostprocessingConfig(
+            frequency_search_bound=args.ekera_frequency_bound,
+            smoothness_multiplier=args.ekera_smoothness_multiplier,
+            order_bit_bound=args.ekera_order_bit_bound,
+            cutoff_exponent=args.ekera_cutoff_exponent,
+        )
+    )
+
+
+def postprocessing_metadata(
+    postprocess_mode: str = "one_shot",
+    ekera_config: EkeraPostprocessingConfig | None = None,
+) -> dict:
+    postprocess_mode = validate_postprocess_mode(postprocess_mode)
+    metadata = dict.fromkeys(POSTPROCESSING_DATA_FIELDS)
+    metadata["postprocess_mode"] = postprocess_mode
+    if postprocess_mode == "ekera":
+        config = validate_ekera_postprocessing_config(ekera_config)
+        metadata.update(
+            ekera_frequency_bound=config.frequency_search_bound,
+            ekera_smoothness_multiplier=config.smoothness_multiplier,
+            ekera_order_bit_bound=config.order_bit_bound,
+            ekera_cutoff_exponent=config.cutoff_exponent,
+        )
+    return metadata
+
+
+def postprocessing_filename_suffix(
+    postprocess_mode: str = "one_shot",
+    ekera_config: EkeraPostprocessingConfig | None = None,
+) -> str:
+    postprocess_mode = validate_postprocess_mode(postprocess_mode)
+    if postprocess_mode == "one_shot":
+        return ""
+    if postprocess_mode == "rescue":
+        return "_rescue"
+    config = validate_ekera_postprocessing_config(ekera_config)
+    # str(float) retains enough precision to distinguish different settings.
+    c = str(config.smoothness_multiplier).removesuffix(".0")
+    alpha = str(config.cutoff_exponent).removesuffix(".0")
+    m = "auto" if config.order_bit_bound is None else str(config.order_bit_bound)
+    return f"_ekera_B{config.frequency_search_bound}_c{c}_m{m}_cut{alpha}"
+
+
+def postprocessing_display_label(
+    postprocess_mode: str = "one_shot",
+    ekera_config: EkeraPostprocessingConfig | None = None,
+) -> str:
+    postprocess_mode = validate_postprocess_mode(postprocess_mode)
+    if postprocess_mode != "ekera":
+        return f"Postprocessing: {postprocess_mode}"
+    config = validate_ekera_postprocessing_config(ekera_config)
+    m = "auto" if config.order_bit_bound is None else str(config.order_bit_bound)
+    return (
+        f"Postprocessing: Ekerå (B={config.frequency_search_bound}, "
+        f"c={config.smoothness_multiplier:g}, m={m}, "
+        f"cutoff exponent={config.cutoff_exponent:g})"
+    )
 
 
 def normalize_algorithms(
@@ -133,6 +251,7 @@ def run_order_attempt(
     rng,
     postprocess_mode: str = "one_shot",
     num_work_qubits: int | None = None,
+    ekera_config: EkeraPostprocessingConfig | None = None,
 ) -> dict:
     error_config = coherent_error_config(overrotation)
     kwargs = {
@@ -143,6 +262,8 @@ def run_order_attempt(
         "error_config": error_config,
         "num_work_qubits": num_work_qubits,
     }
+    if postprocess_mode == "ekera":
+        kwargs["ekera_config"] = validate_ekera_postprocessing_config(ekera_config)
     if algorithm == KITAEV_ALGORITHM:
         return kitaev_order_attempt(
             num_phase_bits=num_phase_bits,
@@ -166,6 +287,7 @@ def run_gaussian_angle_error_order_attempt(
     rng,
     postprocess_mode: str = "one_shot",
     num_work_qubits: int | None = None,
+    ekera_config: EkeraPostprocessingConfig | None = None,
 ) -> dict:
     error_config = gaussian_angle_error_config(algorithm, angle_error_stddev)
     kwargs = {
@@ -176,6 +298,8 @@ def run_gaussian_angle_error_order_attempt(
         "error_config": error_config,
         "num_work_qubits": num_work_qubits,
     }
+    if postprocess_mode == "ekera":
+        kwargs["ekera_config"] = validate_ekera_postprocessing_config(ekera_config)
     if algorithm == KITAEV_ALGORITHM:
         return kitaev_order_attempt(
             num_phase_bits=num_phase_bits,

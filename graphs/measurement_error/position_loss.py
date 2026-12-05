@@ -227,10 +227,20 @@ def run_position_loss(config, progress=None):
         from .position_base_averaging import run_base_averaged_position_loss
 
         result = run_base_averaged_position_loss(config, progress=progress)
+    mean_m = config.m if config.base_mode == "fixed" else result.metadata["mean_m"]
+    t = config.t_values[0]
     result.metadata.update(
         designated_phase_bits=config.t_values[0],
         conventional_phase_bits=default_num_phase_bits(config.N),
         conventional_phase_bits_definition="2*ceil(log2(N))+1; marker is drawn when within the fixed-t plot range",
+        transition_reference_position=t / 2 + mean_m,
+        cutoff_transition_reference_position=(
+            config.ekera_config.cutoff_exponent * t + mean_m
+            if config.postprocess_mode == "ekera"
+            else None
+        ),
+        transition_reference_definition="heuristic t/2 + m; m is ceil(log2(r)) for a fixed base, the base-weighted mean m in all mode, or the sampled mean m in random mode; equals half of the existing mean 2m marker",
+        cutoff_transition_reference_definition="heuristic alpha*t + m for the Ekera cutoff q < 2**(alpha*t); only drawn within the phase-bit range and when distinct from t/2 + m; reduced denominators and recovery rules can shift or broaden the transition",
         position_sampling="exhaustive",
         trials_per_position_per_algorithm=result.metadata.get(
             "trials_per_position_per_algorithm",

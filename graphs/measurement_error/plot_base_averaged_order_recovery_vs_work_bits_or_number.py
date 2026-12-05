@@ -3,6 +3,7 @@ from __future__ import annotations
 # ruff: noqa: E402
 
 import argparse
+import hashlib
 import math
 import os
 import sys
@@ -414,8 +415,11 @@ def plot_recovery_vs_work_bits_or_number(
     maximize_over_p: bool = False,
     probability_values: list[float] | None = None,
     average_n_within_L: bool = False,
+    show_individual_n: bool = False,
 ) -> None:
     """Save absolute success and standard-minus-Kitaev difference curves."""
+    if show_individual_n and not average_n_within_L:
+        raise ValueError("--show-individual-n requires --average-n-within-L")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if probability_values is None:
         probability_values = [measurement_error_probability]
@@ -460,6 +464,37 @@ def plot_recovery_vs_work_bits_or_number(
         gridspec_kw={"height_ratios": [1.15, 1.0]},
         constrained_layout=True,
     )
+    if show_individual_n:
+        # source_points use the group's selected p, including in peak mode.
+        individual = [
+            (curve_point.x_value, source_point)
+            for curve_point in selected_curve_points
+            for source_point in curve_point.source_points
+        ]
+        individual_x = [x_value for x_value, _ in individual]
+        for attribute, color, label in (
+            ("standard_success_probability", "#A23B2A", "Individual N (Standard)"),
+            ("kitaev_success_probability", "#207F78", "Individual N (Kitaev)"),
+        ):
+            success_ax.scatter(
+                individual_x,
+                [getattr(point, attribute) for _, point in individual],
+                color=color,
+                marker="x",
+                alpha=0.65,
+                label=label,
+            )
+        individual_differences = np.asarray(
+            [point.difference for _, point in individual], dtype=float
+        )
+        difference_ax.scatter(
+            individual_x,
+            individual_differences,
+            color="#999999",
+            marker="x",
+            alpha=0.7,
+            label="Individual N (base averaged)",
+        )
     success_ax.plot(
         x_values,
         standard,
@@ -481,7 +516,12 @@ def plot_recovery_vs_work_bits_or_number(
     success_ax.set_ylabel("Probability of recovering exact order r")
     success_ax.set_ylim(-0.03, 1.03 if success_y_max is None else success_y_max)
     success_ax.grid(True, alpha=0.25)
-    success_ax.legend()
+    if show_individual_n:
+        success_ax.legend(
+            loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, fontsize=9
+        )
+    else:
+        success_ax.legend()
 
     difference_ax.axhline(0.0, color="#505050", linewidth=1.0, linestyle="--")
     difference_ax.plot(
@@ -510,13 +550,20 @@ def plot_recovery_vs_work_bits_or_number(
         ),
     )
     finite_extent = np.abs(differences) + np.nan_to_num(half_widths, nan=0.0)
+    if show_individual_n:
+        finite_extent = np.concatenate((finite_extent, np.abs(individual_differences)))
     automatic_limit = max(0.05, min(1.0, 1.08 * float(np.max(finite_extent))))
     upper_limit = automatic_limit if difference_y_max is None else difference_y_max
     lower_limit = -upper_limit if difference_y_min is None else difference_y_min
     difference_ax.set_ylim(lower_limit, upper_limit)
     difference_ax.set_ylabel(r"$\Delta P_R$")
     difference_ax.grid(True, alpha=0.25)
-    difference_ax.legend()
+    if show_individual_n:
+        difference_ax.legend(
+            loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, fontsize=9
+        )
+    else:
+        difference_ax.legend()
     if maximize_over_p:
         for index, (x_value, difference, selected_probability) in enumerate(
             zip(x_values, differences, selected_probabilities, strict=True)
@@ -613,6 +660,7 @@ def output_filename_segment(
     maximize_over_p: bool = False,
     probability_values: list[float] | None = None,
     average_n_within_L: bool = False,
+    show_individual_n: bool = False,
 ) -> str:
     trial_segment = (
         f"all_tpb{trials_per_base}"
@@ -649,6 +697,7 @@ def output_filename_segment(
         f"_{f't{fixed_num_phase_bits}' if fixed_num_phase_bits is not None else 't_by_N'}"
         f"_{trial_segment}_post_{postprocess_mode}{ekera_segment}"
         f"{'_avgNwithinL' if average_n_within_L else ''}"
+        f"{'_individualN' if show_individual_n else ''}"
         + (
             f"_ymax{_number_filename_token(success_y_max)}"
             if success_y_max is not None
@@ -669,6 +718,20 @@ def output_filename_segment(
 
 def _format_optional(value: float) -> str:
     return "nan" if not math.isfinite(value) else f"{value:.6f}"
+
+
+def _default_output_stem(filename_segment: str) -> str:
+    """Bound automatic basenames in bytes, reserving space for the extension."""
+    stem = f"base_averaged_order_recovery_vs_work_bits_or_number_{filename_segment}"
+    encoded = stem.encode("utf-8")
+    max_stem_bytes = 240
+    if len(encoded) <= max_stem_bytes:
+        return stem
+    digest = hashlib.sha256(encoded).hexdigest()[:12]
+    prefix = encoded[: max_stem_bytes - len(digest) - 1].decode(
+        "utf-8", errors="ignore"
+    ).rstrip("_")
+    return f"{prefix}_{digest}"
 
 
 def write_data_summary(
@@ -899,6 +962,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--show-individual-n",
+        action="store_true",
+        help=(
+            "Overlay each N's base-averaged result; requires --average-n-within-L. "
+            "In peak mode, all N values within L use the group's selected p*."
+        ),
+    )
+    parser.add_argument(
         "--p",
         type=float,
         default=DEFAULT_MEASUREMENT_ERROR_PROBABILITY,
@@ -1024,6 +1095,8 @@ def main() -> None:
     parser = build_argument_parser()
     args = parser.parse_args()
 
+    if args.show_individual_n and not args.average_n_within_L:
+        parser.error("--show-individual-n requires --average-n-within-L")
     if args.trials_per_base < 1:
         parser.error("trials-per-base must be >= 1")
     if args.trials_per_probability < 1:
@@ -1128,7 +1201,9 @@ def main() -> None:
             maximize_over_p=args.maximize_over_p,
             probability_values=probability_values,
             average_n_within_L=args.average_n_within_L,
+            show_individual_n=args.show_individual_n,
         )
+        output_stem = _default_output_stem(suffix)
         figure_output_path = (
             _mode_specific_custom_path(
                 args.output,
@@ -1138,7 +1213,7 @@ def main() -> None:
             if args.output is not None
             else Path(__file__).resolve().parent
             / "figures"
-            / f"base_averaged_order_recovery_vs_work_bits_or_number_{suffix}.png"
+            / f"{output_stem}.png"
         )
         summary_output_path = (
             _mode_specific_custom_path(
@@ -1149,25 +1224,7 @@ def main() -> None:
             if args.summary_output is not None
             else Path(__file__).resolve().parent
             / "data"
-            / f"base_averaged_order_recovery_vs_work_bits_or_number_{suffix}.txt"
-        )
-        plot_recovery_vs_work_bits_or_number(
-            output_path=figure_output_path,
-            results=results,
-            postprocess_mode=postprocess_mode,
-            ekera_config=ekera_config,
-            x_axis=args.x_axis,
-            measurement_error_probability=measurement_error_probability,
-            base_mode=args.base_mode,
-            trials_per_base=args.trials_per_base,
-            trials_per_probability=args.trials_per_probability,
-            fixed_num_phase_bits=args.bits,
-            success_y_max=args.success_y_max,
-            difference_y_min=args.difference_y_min,
-            difference_y_max=args.difference_y_max,
-            maximize_over_p=args.maximize_over_p,
-            probability_values=probability_values,
-            average_n_within_L=args.average_n_within_L,
+            / f"{output_stem}.txt"
         )
         write_data_summary(
             output_path=summary_output_path,
@@ -1188,8 +1245,27 @@ def main() -> None:
             probability_values=probability_values,
             average_n_within_L=args.average_n_within_L,
         )
-        print(f"Saved {postprocess_mode} figure to: {figure_output_path}")
         print(f"Saved {postprocess_mode} data summary to: {summary_output_path}")
+        plot_recovery_vs_work_bits_or_number(
+            output_path=figure_output_path,
+            results=results,
+            postprocess_mode=postprocess_mode,
+            ekera_config=ekera_config,
+            x_axis=args.x_axis,
+            measurement_error_probability=measurement_error_probability,
+            base_mode=args.base_mode,
+            trials_per_base=args.trials_per_base,
+            trials_per_probability=args.trials_per_probability,
+            fixed_num_phase_bits=args.bits,
+            success_y_max=args.success_y_max,
+            difference_y_min=args.difference_y_min,
+            difference_y_max=args.difference_y_max,
+            maximize_over_p=args.maximize_over_p,
+            probability_values=probability_values,
+            average_n_within_L=args.average_n_within_L,
+            show_individual_n=args.show_individual_n,
+        )
+        print(f"Saved {postprocess_mode} figure to: {figure_output_path}")
 
     print(f"Numbers file: {args.numbers_file}")
     print(f"X-axis: {args.x_axis}")

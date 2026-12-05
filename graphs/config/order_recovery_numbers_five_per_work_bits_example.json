@@ -1,10 +1,16 @@
 {
+  "description": "Five distinct odd semiprimes with distinct prime factors for each L=6,...,16. Exclude N whose multiplicative group exponent is a power of two, so every selected N admits an eligible coprime base with non-power-of-two order. For each L, choose the nearest unused eligible N to the 10%, 30%, 50%, 70%, and 90% positions of [2^(L-1), 2^L), breaking ties toward smaller N. These are deterministic spread-out examples, not random samples; small-L positions are limited by available semiprimes. This screens N only: individual bases remain unrestricted coprimes, including bases with power-of-two order.",
   "numbers": [
-    33, 35, 39, 51, 55,
-    133, 143, 145, 155, 161,
-    517, 527, 533, 551, 559,
-    2059, 2183, 2279, 2491, 3127,
-    8633, 9797, 10403, 11021, 11663,
-    34571, 38021, 41989, 50621, 57599
+    33, 35, 39, 55, 57,
+    69, 87, 95, 111, 123,
+    141, 161, 187, 217, 247,
+    287, 335, 381, 437, 485,
+    565, 667, 767, 871, 973,
+    1121, 1333, 1535, 1739, 1945,
+    2253, 2661, 3071, 3487, 3891,
+    4501, 5327, 6145, 6973, 7783,
+    9017, 10649, 12287, 13927, 15563,
+    18023, 21295, 24577, 27849, 31129,
+    36041, 42599, 49151, 55703, 62259
   ]
 }

@@ -90,8 +90,10 @@ def compiled_kitaev_sites(config):
     return tuple(sites)
 
 
-def compiled_kitaev_round_state(work, power_op, j, num_bits, bits, errors=()):
-    """Premeasurement joint state with one compiled phase and gap Pauli faults."""
+def compiled_kitaev_round_state(
+    work, power_op, j, num_bits, bits, errors=(), *, work_noise=None
+):
+    """Return the premeasurement state, with optional work noise after CU."""
     if not 1 <= j <= num_bits or len(bits) != num_bits:
         raise ValueError("invalid round or bit-history length")
 
@@ -104,6 +106,8 @@ def compiled_kitaev_round_state(work, power_op, j, num_bits, bits, errors=()):
     state = apply_control_gate(make_joint_state(work), H())
     state = insert(state, "before_cu")
     state = apply_controlled_work_operator(state, power_op)
+    if work_noise is not None:
+        state = work_noise(state)
     if j < num_bits:
         state = insert(state, "before_feedback")
         state = apply_control_gate(state, phase(feedback_angle(bits, j)))
@@ -111,18 +115,28 @@ def compiled_kitaev_round_state(work, power_op, j, num_bits, bits, errors=()):
     return apply_control_gate(state, H())
 
 
-def sample_compiled_kitaev_outcome(power_factory, num_bits, errors, rng):
-    """A conditional eigenphase has a one-dimensional work state."""
+def sample_compiled_kitaev_outcome(
+    power_factory, num_bits, errors, rng, *, initial_work_state=None, work_noise=None
+):
+    """Sample compiled QPE, defaulting to a one-dimensional eigenphase state."""
     for error in errors:
         if error.round_index > num_bits:
             raise ValueError("compiled error round exceeds num_bits")
         if error.round_index == num_bits and error.gap == "before_feedback":
             raise ValueError("round t has no feedback rotation")
     bits = [None] * num_bits
-    work = np.ones(1, dtype=complex)
+    work = (
+        np.ones(1, dtype=complex) if initial_work_state is None else initial_work_state
+    )
     for j in range(num_bits, 0, -1):
         state = compiled_kitaev_round_state(
-            work, power_factory(2 ** (j - 1)), j, num_bits, bits, errors
+            work,
+            power_factory(2 ** (j - 1)),
+            j,
+            num_bits,
+            bits,
+            errors,
+            work_noise=work_noise,
         )
         bit, collapsed = measure_control(state, rng=rng)
         bits[j - 1] = bit

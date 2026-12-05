@@ -1,5 +1,6 @@
 import math
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING, localcontext
 from fractions import Fraction
 from functools import lru_cache
 from math import gcd
@@ -7,6 +8,7 @@ from math import gcd
 
 DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND = 10
 DEFAULT_EKERA_SMOOTHNESS_MULTIPLIER = 10.0
+DEFAULT_EKERA_CUTOFF_EXPONENT = 0.5
 
 
 @dataclass(frozen=True)
@@ -16,13 +18,29 @@ class EkeraPostprocessingConfig:
     frequency_search_bound: int = DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND
     smoothness_multiplier: float = DEFAULT_EKERA_SMOOTHNESS_MULTIPLIER
     order_bit_bound: int | None = None
+    cutoff_exponent: float = DEFAULT_EKERA_CUTOFF_EXPONENT
 
     def to_dict(self) -> dict:
         return {
             "frequency_search_bound": self.frequency_search_bound,
             "smoothness_multiplier": self.smoothness_multiplier,
             "order_bit_bound": self.order_bit_bound,
+            "cutoff_exponent": self.cutoff_exponent,
         }
+
+
+def _validate_ekera_cutoff_exponent(value: float) -> float:
+    """Normalize the exponent alpha in the strict cutoff q < 2**(alpha*t)."""
+    message = "Ekera cutoff_exponent must be finite and between 0 and 1"
+    if isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        exponent = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(exponent) or not 0 <= exponent <= 1:
+        raise ValueError(message)
+    return exponent
 
 
 def validate_ekera_postprocessing_config(
@@ -57,6 +75,7 @@ def validate_ekera_postprocessing_config(
         frequency_search_bound=frequency_search_bound,
         smoothness_multiplier=smoothness_multiplier,
         order_bit_bound=order_bit_bound,
+        cutoff_exponent=_validate_ekera_cutoff_exponent(config.cutoff_exponent),
     )
 
 
@@ -188,17 +207,38 @@ def _ekera_prime_powers(
     return tuple(prime_powers)
 
 
+@lru_cache(maxsize=256)
+def _ekera_denominator_limit(num_phase_bits: int, cutoff_exponent: float) -> int:
+    """Return ceil(2**(alpha*t)), an exclusive integer denominator bound.
+
+    Preserve the original exact square-root comparison at alpha=0.5. Other
+    exponents use decimal guard digits so large t cannot overflow binary
+    floats or round denominators at a power-of-two boundary.
+    """
+    if cutoff_exponent == 0.5:
+        root = math.isqrt(1 << num_phase_bits)
+        return root if num_phase_bits % 2 == 0 else root + 1
+    with localcontext() as context:
+        context.prec = num_phase_bits // 3 + 32
+        exponent = Decimal(str(cutoff_exponent)) * num_phase_bits
+        if exponent == exponent.to_integral_value():
+            return 1 << int(exponent)
+        return int((Decimal(2) ** exponent).to_integral_value(rounding=ROUND_CEILING))
+
+
 def ekera_reduced_order_candidates(
     measured_frequency: int,
     num_phase_bits: int,
     frequency_search_bound: int = DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND,
+    cutoff_exponent: float = DEFAULT_EKERA_CUTOFF_EXPONENT,
 ) -> set[int]:
     """
     Build Ekera's set of candidates for r / gcd(r, z).
 
     Each frequency in the B-neighborhood of the measured frequency is solved
     by taking the last continued-fraction convergent whose denominator is
-    strictly below sqrt(2**num_phase_bits).
+    strictly below 2**(cutoff_exponent*num_phase_bits). The default 0.5 is
+    Ekera's original square-root cutoff. Other values are experimental.
     """
     if isinstance(num_phase_bits, bool) or not isinstance(num_phase_bits, int):
         raise ValueError("num_phase_bits must be an integer")
@@ -210,6 +250,7 @@ def ekera_reduced_order_candidates(
         raise ValueError("frequency_search_bound must be an integer")
     if frequency_search_bound < 0:
         raise ValueError("frequency_search_bound must be >= 0")
+    cutoff_exponent = _validate_ekera_cutoff_exponent(cutoff_exponent)
 
     Q = 1 << num_phase_bits
     if isinstance(measured_frequency, bool) or not isinstance(
@@ -219,13 +260,14 @@ def ekera_reduced_order_candidates(
     if not (0 <= measured_frequency < Q):
         raise ValueError("measured_frequency must satisfy 0 <= j < 2**t")
 
+    denominator_limit = _ekera_denominator_limit(num_phase_bits, cutoff_exponent)
     candidates = set()
     for offset in range(-frequency_search_bound, frequency_search_bound + 1):
         frequency = (measured_frequency + offset) % Q
         last_denominator = None
         for approximation in convergents(Fraction(frequency, Q)):
             denominator = approximation.denominator
-            if denominator * denominator >= Q:
+            if denominator >= denominator_limit:
                 break
             last_denominator = denominator
         if last_denominator is not None:
@@ -307,6 +349,7 @@ def recover_order_from_frequency_ekera(
         measured_frequency,
         num_phase_bits,
         frequency_search_bound=config.frequency_search_bound,
+        cutoff_exponent=config.cutoff_exponent,
     )
 
     filter_base = a % N

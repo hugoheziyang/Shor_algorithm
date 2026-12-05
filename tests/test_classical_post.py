@@ -1,7 +1,11 @@
+import math
 from fractions import Fraction
+
+import pytest
 
 from shor_common.classical_post import (
     EkeraPostprocessingConfig,
+    validate_ekera_postprocessing_config,
     bits_to_fraction,
     continued_fraction_expansion,
     convergents_from_cf,
@@ -144,6 +148,64 @@ def test_ekera_uses_last_convergent_below_sqrt_q():
     # 341/1024 is close to 1/3 and the last denominator below sqrt(1024)
     # is therefore 3.
     assert ekera_reduced_order_candidates(341, 10, 0) == {3}
+
+
+def test_default_ekera_cutoff_preserves_the_original_integer_rule():
+    for t in range(1, 9):
+        Q = 1 << t
+        for frequency in range(Q):
+            bounded = [
+                approximation.denominator
+                for approximation in convergents(Fraction(frequency, Q))
+                if approximation.denominator**2 < Q
+            ]
+            assert ekera_reduced_order_candidates(frequency, t, 0) == {bounded[-1]}
+
+
+@pytest.mark.parametrize(
+    "exponent,expected",
+    [(0, set()), (0.25, {20}), (0.5, {855}), (0.75, {2048}), (1, {2048})],
+)
+def test_ekera_cutoff_exponent_changes_the_selected_candidate(exponent, expected):
+    # Identical measured phase 103/2048, represented with t=20 bits.
+    assert ekera_reduced_order_candidates(103 << 9, 20, 0, exponent) == expected
+
+
+def test_custom_ekera_cutoff_reaches_full_order_recovery():
+    default = EkeraPostprocessingConfig(0, 1, 6)
+    custom = EkeraPostprocessingConfig(0, 1, 6, cutoff_exponent=0.25)
+    assert recover_order_from_frequency_ekera(103 << 9, 20, 2, 55, default) is None
+    assert recover_order_from_frequency_ekera(103 << 9, 20, 2, 55, custom) == 20
+    assert validate_ekera_postprocessing_config(custom).to_dict()["cutoff_exponent"] == 0.25
+
+
+def test_cutoff_comparisons_are_strict_at_power_of_two_boundaries():
+    # The only nontrivial convergent is 1/8. At q<8 it must be excluded.
+    assert ekera_reduced_order_candidates(8, 6, 0, 0.5) == {1}
+    assert ekera_reduced_order_candidates(8, 6, 0, math.nextafter(0.5, 1)) == {8}
+    assert ekera_reduced_order_candidates(8, 6, 0, math.nextafter(0.5, 0)) == {1}
+    # At alpha=1, the full denominator 2**t is still excluded.
+    assert ekera_reduced_order_candidates(1, 6, 0, 1) == {1}
+    # Fractional exponents retain eligible integer denominators.
+    assert ekera_reduced_order_candidates(21, 6, 0, 0.3) == {3}
+
+
+def test_cutoff_exponent_handles_large_phase_registers_without_float_overflow():
+    # 2**(0.731*2048) cannot be represented as a binary float.
+    t, denominator_bits = 2048, 1497
+    frequency = 1 << (t - denominator_bits)
+    assert ekera_reduced_order_candidates(frequency, t, 0, 0.731) == {
+        1 << denominator_bits
+    }
+    assert ekera_reduced_order_candidates(frequency, t, 0, 0.73) == {1}
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.1, float("nan"), float("inf"), True])
+def test_invalid_ekera_cutoff_exponents_are_rejected(value):
+    with pytest.raises(ValueError, match="cutoff_exponent"):
+        validate_ekera_postprocessing_config(EkeraPostprocessingConfig(cutoff_exponent=value))
+    with pytest.raises(ValueError, match="cutoff_exponent"):
+        ekera_reduced_order_candidates(341, 10, 0, value)
 
 
 def test_ekera_reduced_candidate_completion_returns_exact_order():

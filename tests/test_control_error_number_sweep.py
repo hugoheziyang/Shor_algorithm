@@ -213,6 +213,18 @@ def test_trial_counts_site_counts_base_counts_and_paired_numerators_are_consiste
     )
 
 
+def test_filtered_number_sweep_retains_only_bases_with_non_power_of_two_orders():
+    cfg = replace(config(), numbers=(55,), trials=1000, order_filter="non-power-of-two")
+    result = run_number_sweep(cfg)
+    assert {row["order_filter"] for row in result.rows} == {"non-power-of-two"}
+    assert {row["eligible_base_count"] for row in result.rows} == {32}
+    assert sum(row["sampled_trials"] for row in result.base_rows) == cfg.trials
+    assert {row["true_order"] for row in result.base_rows} == {5, 10, 20}
+    assert result.metadata["number_records"][0]["sampled_orders"] == [5, 10, 20]
+    with pytest.raises(ValueError, match="no eligible coprime bases"):
+        run_number_sweep(replace(cfg, numbers=(15,)))
+
+
 def test_seed_and_points_are_reproducible_when_models_or_other_N_change():
     cfg = replace(config(), numbers=(21, 55), trials=300)
     first = run_number_sweep(cfg)
@@ -265,6 +277,7 @@ def test_new_sweep_does_not_enumerate_bases_or_call_statevectors(monkeypatch):
         {"trials": 1},
         {"seed": -1},
         {"batch_size": 0},
+        {"order_filter": "unknown"},
         {"zero_slope_tolerance": float("nan")},
     ],
 )

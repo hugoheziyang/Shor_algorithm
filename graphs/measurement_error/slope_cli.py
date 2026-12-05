@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 
 from shor_common.classical_post import (
+    DEFAULT_EKERA_CUTOFF_EXPONENT,
     DEFAULT_EKERA_FREQUENCY_SEARCH_BOUND,
     DEFAULT_EKERA_SMOOTHNESS_MULTIPLIER,
     EkeraPostprocessingConfig,
@@ -100,6 +101,16 @@ def build_argument_parser(kind="initial_slope"):
     )
     parser.add_argument("--ekera-order-bit-bound", type=int, default=None, metavar="M")
     parser.add_argument(
+        "--ekera-cutoff-exponent",
+        type=float,
+        default=DEFAULT_EKERA_CUTOFF_EXPONENT,
+        metavar="ALPHA",
+        help=(
+            "Ekera CF denominator cutoff q < 2**(ALPHA*t), with 0 <= ALPHA <= 1. "
+            "Default 0.5 gives sqrt(2**t); 0 admits no denominator; 1 gives 2**t."
+        ),
+    )
+    parser.add_argument(
         "--max-exact-outcomes", type=int, default=DEFAULT_MAX_EXACT_OUTCOMES
     )
     parser.add_argument(
@@ -162,6 +173,11 @@ def config_from_args(args):
         raise ValueError(
             "--trials, --seed and --batch-size require --method monte-carlo"
         )
+    if (
+        args.ekera_cutoff_exponent != DEFAULT_EKERA_CUTOFF_EXPONENT
+        and args.postprocess != "ekera"
+    ):
+        raise ValueError("--ekera-cutoff-exponent requires --postprocess ekera")
     config = MeasurementSlopeConfig(
         args.N,
         args.a,
@@ -172,6 +188,7 @@ def config_from_args(args):
             args.ekera_frequency_bound,
             args.ekera_smoothness_multiplier,
             args.ekera_order_bit_bound,
+            cutoff_exponent=args.ekera_cutoff_exponent,
         ),
         trials=10_000 if args.trials is None else args.trials,
         seed=args.seed,
@@ -212,6 +229,7 @@ def output_paths(args, config, kind):
     if config.postprocess_mode == "ekera":
         ekera = config.ekera_config
         stem += f"_B{ekera.frequency_search_bound}_c{ekera.smoothness_multiplier:g}"
+        stem += f"_cut{ekera.cutoff_exponent}"
         if ekera.order_bit_bound is not None:
             stem += f"_M{ekera.order_bit_bound}"
     if config.method == "monte-carlo":
@@ -235,6 +253,9 @@ def output_paths(args, config, kind):
     if config.zero_slope_tolerance != 1e-10:
         stem += f"_tol{config.zero_slope_tolerance:g}"
     stem += "_modelv3" if kind == "position_loss" else "_modelv1"
+    if len(stem) > 240:
+        digest = hashlib.sha256(stem.encode()).hexdigest()[:12]
+        stem = stem[:227].rstrip("_") + "_" + digest
     figure = args.output or DIRECTORY / "figures" / f"{stem}.png"
     data = args.data_output or DIRECTORY / "data" / f"{stem}.csv"
     sites = args.site_data_output or data.with_name(data.stem + "_sites.csv")
@@ -273,6 +294,11 @@ def run_cli(kind="initial_slope"):
         f"N={config.N}, {base_context}; t={','.join(map(str, config.t_values))}; {config.method}; postprocess={config.postprocess_mode}",
         flush=True,
     )
+    if config.postprocess_mode == "ekera":
+        print(
+            f"Ekera denominator cutoff: q < 2**({config.ekera_config.cutoff_exponent:g}*t)",
+            flush=True,
+        )
     if kind == "position_loss":
         print(
             "Delta_A,i=P0-P_A,i; C_A(n;t)=sum_(i<=n) Delta_A,i(t), with t fixed. Every position is evaluated.",

@@ -21,7 +21,13 @@ from shor_standard.phase_estimation import integer_to_bits
 
 from .average_loss_sampling import _PairedMoments, _labels, _result_row
 from .common import _integer
-from .order_oracle import ExactOrderOracle, sample_coprime_bases
+from .order_oracle import (
+    ExactOrderOracle,
+    eligible_base_count,
+    sample_coprime_bases,
+    sample_filtered_bases,
+    validate_order_filter,
+)
 from .probability_sweep import noise_model_version
 from .single_x_sampling import single_pauli_paths
 from .pauli_sites import (
@@ -54,9 +60,11 @@ class NumberSweepConfig:
     batch_size: int = 1024
     zero_slope_tolerance: float = 1e-10
     pauli: str = "X"
+    order_filter: str = "all"
 
     def __post_init__(self):
         candidate_count(1, "compiled", self.pauli)
+        validate_order_filter(self.order_filter)
         numbers = tuple(_integer(N, "N", 4) for N in self.numbers)
         if not numbers or len(set(numbers)) != len(numbers):
             raise ValueError("numbers must be a nonempty list without duplicates")
@@ -175,6 +183,7 @@ def run_number_sweep(config, progress=None):
         L = (N - 1).bit_length()
         t = 2 * L + 1
         oracle = ExactOrderOracle(N)
+        eligible = eligible_base_count(oracle, config.order_filter)
         base_counts = Counter()
         model_names = ("standard", *config.kitaev_models)
         specs = {
@@ -212,7 +221,11 @@ def run_number_sweep(config, progress=None):
 
         for offset in range(0, config.trials, config.batch_size):
             size = min(config.batch_size, config.trials - offset)
-            bases = sample_coprime_bases(N, size, base_rng)
+            bases = (
+                sample_coprime_bases(N, size, base_rng)
+                if config.order_filter == "all"
+                else sample_filtered_bases(oracle, size, base_rng)
+            )
             unique, counts = np.unique(bases, return_counts=True)
             base_counts.update(
                 {int(a): int(count) for a, count in zip(unique, counts, strict=True)}
@@ -300,8 +313,9 @@ def run_number_sweep(config, progress=None):
             row.update(
                 L=L,
                 trials_per_N=config.trials,
-                eligible_base_count=oracle.eligible_base_count,
+                eligible_base_count=eligible,
                 sampled_distinct_bases=len(base_counts),
+                order_filter=config.order_filter,
             )
             rows.append(row)
         for model in model_names:
@@ -320,9 +334,9 @@ def run_number_sweep(config, progress=None):
                 "L": L,
                 "num_phase_bits": t,
                 "trials": config.trials,
-                "eligible_base_count": oracle.eligible_base_count,
+                "eligible_base_count": eligible,
                 "sampled_distinct_bases": len(base_counts),
-                "sampled_orders": sorted(set(oracle.cache.values())),
+                "sampled_orders": sorted({oracle.cache[a] for a in base_counts}),
                 "N_factorization": {
                     str(prime): exponent for prime, exponent in oracle.factors.items()
                 },
@@ -349,7 +363,14 @@ def run_number_sweep(config, progress=None):
         if config.postprocess_mode == "ekera"
         else None,
         "phase_bit_rule": "L=ceil(log2(N))=(N-1).bit_length(); t=2*L+1",
-        "base_sampling": "fresh uniform coprime base per trial, with replacement, 2 <= a <= N-2; rejection sampling without enumerating eligible bases",
+        "order_filter": config.order_filter,
+        "base_sampling": "fresh uniform coprime base per trial, with replacement, 2 <= a <= N-2"
+        + (
+            ", conditioned on non-power-of-two order"
+            if config.order_filter != "all"
+            else ""
+        )
+        + "; rejection sampling without enumerating eligible bases",
         "location_sampling": "independent uniform candidate sites for standard and each Kitaev model; separate RNG streams; no shared original site draw",
         "pairing": "same N, base, eigenphase and measurement uniforms across branches; independent trials",
         "expanded_mapping": "independently draw an original opportunity; every X 3B maps to earliest post-H coherent slot on its wire, preserving multiplicity; Z 3B is structurally harmless and excluded from candidates",

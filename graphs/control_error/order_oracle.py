@@ -7,6 +7,9 @@ import numpy as np
 from .common import _integer
 
 
+ORDER_FILTERS = ("all", "non-power-of-two")
+
+
 def prime_factorization(number):
     """Trial division for the moderate-size classical simulation instances."""
     number = _integer(number, "number")
@@ -73,3 +76,34 @@ def sample_coprime_bases(N, size, rng):
         accepted.append(selected)
         remaining -= len(selected)
     return np.concatenate(accepted) if accepted else np.empty(0, dtype=np.int64)
+
+
+def validate_order_filter(value):
+    if value not in ORDER_FILTERS:
+        raise ValueError("order_filter must be all or non-power-of-two")
+    return value
+
+
+def eligible_base_count(oracle, order_filter="all"):
+    validate_order_filter(order_filter)
+    if order_filter == "all":
+        return oracle.eligible_base_count
+    # The Sylow-2 subgroup contains all power-of-two orders, including 1 and N-1.
+    return oracle.phi - (oracle.phi & -oracle.phi)
+
+
+def sample_filtered_bases(oracle, size, rng):
+    """Draw uniformly with replacement from bases with non-power-of-two orders."""
+    if eligible_base_count(oracle, "non-power-of-two") == 0:
+        raise ValueError(
+            f"N={oracle.N} has no eligible coprime bases with non-power-of-two order"
+        )
+    pieces = []
+    remaining = size
+    while remaining:
+        candidates = sample_coprime_bases(oracle.N, remaining, rng)
+        orders = np.fromiter((oracle.order(int(a)) for a in candidates), dtype=np.int64)
+        selected = candidates[(orders & (orders - 1)) != 0]
+        pieces.append(selected)
+        remaining -= len(selected)
+    return np.concatenate(pieces) if pieces else np.empty(0, dtype=np.int64)
